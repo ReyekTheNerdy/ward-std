@@ -1,0 +1,248 @@
+// Filesystem utilities (`IoError`, `exists`, `write_str`, `read_to_string`, `create_dir_all`).
+
+use core::cmp::Eq;
+use alloc::string::String;
+use scroll::sys::{
+    CFile,
+    EACCES,
+    EEXIST,
+    ENOENT,
+    EPERM,
+    F_OK,
+    MODE_DIR_0755,
+    access_raw,
+    fclose_raw,
+    ferror_raw,
+    fopen_raw,
+    fread_raw,
+    fwrite_raw,
+    has_interior_nul,
+    last_errno,
+    mkdir_raw,
+};
+
+static MODE_RB: [u8; 3] = [114, 98, 0]; // "rb\0"
+static MODE_WB: [u8; 3] = [119, 98, 0]; // "wb\0"
+
+pub enum IoError {
+    NotFound,
+    PermissionDenied,
+    ReadFailed,
+    WriteFailed,
+    CreateDirFailed,
+}
+
+impl Eq for IoError {
+    fn eq(self: &Self, other: &Self) -> bool {
+        let a: i32 = match self {
+            IoError::NotFound => 0,
+            IoError::PermissionDenied => 1,
+            IoError::ReadFailed => 2,
+            IoError::WriteFailed => 3,
+            IoError::CreateDirFailed => 4,
+        };
+        let b: i32 = match other {
+            IoError::NotFound => 0,
+            IoError::PermissionDenied => 1,
+            IoError::ReadFailed => 2,
+            IoError::WriteFailed => 3,
+            IoError::CreateDirFailed => 4,
+        };
+        return a == b;
+    }
+}
+
+fn map_open_errno(err: i32, fallback: IoError) -> IoError {
+    if err == ENOENT {
+        return IoError::NotFound;
+    }
+    if err == EACCES || err == EPERM {
+        return IoError::PermissionDenied;
+    }
+    return fallback;
+}
+
+// Private RAII wrapper around `FILE*` guaranteeing deterministic `fclose` on drop.
+struct FileHandle {
+    ptr: *mut CFile,
+}
+
+impl FileHandle {
+    fn open(path: &str, mode: *const u8, fallback: IoError) -> Result<FileHandle, IoError> {
+        if path.is_empty() || has_interior_nul(path) {
+            return Err(IoError::NotFound);
+        }
+        var c_path: String = String::from_str(path);
+        let path_ptr: *const u8 = c_path.as_c_str();
+        // Invariant: `path_ptr` is NUL-terminated for the duration of `fopen`, and `mode`
+        // points to a static NUL-terminated mode string (`"rb"` or `"wb"`).
+        let fp: *mut CFile = unsafe { fopen_raw(path_ptr, mode) };
+        if (fp as usize) == 0 {
+            return Err(map_open_errno(last_errno(), fallback));
+        }
+        return Ok(FileHandle { ptr: fp });
+    }
+
+    fn close_checked(self: &mut FileHandle, err: IoError) -> Result<(), IoError> {
+        let fp: *mut CFile = self.ptr;
+        if (fp as usize) == 0 {
+            return Ok(());
+        }
+        self.ptr = (0 as usize) as *mut CFile;
+        // Invariant: `fp` is a live open `FILE*` and `self.ptr` is cleared first so
+        // `FileHandle::drop` cannot double-close it.
+        let rc: i32 = unsafe { fclose_raw(fp) };
+        if rc != 0 {
+            return Err(err);
+        }
+        return Ok(());
+    }
+
+    pub fn drop(self: &mut FileHandle) {
+        let fp: *mut CFile = self.ptr;
+        if (fp as usize) != 0 {
+            self.ptr = (0 as usize) as *mut CFile;
+            // Invariant: `fp` is a live unclosed `FILE*` and `self.ptr` is zeroed
+            // so repeated or automatic drops are idempotent.
+            unsafe {
+                let _ = fclose_raw(fp);
+            }
+        }
+    }
+}
+
+// Returns `true` if `path` exists according to POSIX `access(path, F_OK)`.
+pub fn exists(path: &str) -> bool {
+    if path.is_empty() || has_interior_nul(path) {
+        return false;
+    }
+    var c_path: String = String::from_str(path);
+    let path_ptr: *const u8 = c_path.as_c_str();
+    // Invariant: `path_ptr` is a valid NUL-terminated C string alive across `access`.
+    return unsafe { access_raw(path_ptr, F_OK) == 0 };
+}
+
+fn is_existing_dir(path: &str) -> bool {
+    var probe: String = String::with_capacity(path.len() + 2);
+    probe.push_str(path);
+    probe.push_str("/.");
+    let probe_ptr: *const u8 = probe.as_c_str();
+    // Invariant: `probe_ptr` is a valid NUL-terminated C string alive across `access`;
+    // `access("<path>/.", F_OK) == 0` succeeds on POSIX iff `<path>` is an existing directory.
+    return unsafe { access_raw(probe_ptr, F_OK) == 0 };
+}
+
+// Writes `contents` completely to `path` (creating or truncating the file).
+pub fn write_str(path: &str, contents: &str) -> Result<(), IoError> {
+    var file: FileHandle = FileHandle::open(path, (&MODE_WB[0]) as *const u8, IoError::WriteFailed)?;
+    let total: usize = contents.len();
+    if total > 0 {
+        let base: *const u8 = contents.as_ptr();
+        var written: usize = 0;
+        while written < total {
+            let remaining: usize = total - written;
+            // Invariant: `file.ptr` is an open `FILE*`, `written < total`, and
+            // `base.add(written)` points to `remaining` readable bytes.
+            let n: usize = unsafe { fwrite_raw(base.add(written), 1, remaining, file.ptr) };
+            if n == 0 {
+                return Err(IoError::WriteFailed);
+            }
+            written = written + n;
+        }
+    }
+    file.close_checked(IoError::WriteFailed)?;
+    return Ok(());
+}
+
+// Reads the entire file at `path` into an owned `String` using 4 KB chunks.
+pub fn read_to_string(path: &str) -> Result<String, IoError> {
+    var file: FileHandle = FileHandle::open(path, (&MODE_RB[0]) as *const u8, IoError::ReadFailed)?;
+    var out: String = String::new();
+    var buf: [u8; 4096] = [0; 4096];
+    while true {
+        // Invariant: `buf` provides 4096 writable bytes on the stack and `file.ptr` is open.
+        let n: usize = unsafe { fread_raw((&mut buf[0]) as *mut u8, 1, 4096, file.ptr) };
+        if n > 0 {
+            // Invariant: `fread` initialized the first `n <= 4096` bytes of `buf`.
+            let chunk: &str = unsafe { ((&buf[0]) as *const u8).as_slice(n) };
+            out.push_str(chunk);
+        }
+        if n < 4096 {
+            // Invariant: `file.ptr` is still open; check whether short read was an error vs EOF.
+            let failed: bool = unsafe { ferror_raw(file.ptr) != 0 };
+            if failed {
+                return Err(IoError::ReadFailed);
+            }
+            break;
+        }
+    }
+    file.close_checked(IoError::ReadFailed)?;
+    return Ok(out);
+}
+
+// Creates directory `path` and all missing parent components (idempotent if directories exist).
+pub fn create_dir_all(path: &str) -> Result<(), IoError> {
+    let total: usize = path.len();
+    if total == 0 {
+        return Ok(());
+    }
+    if has_interior_nul(path) {
+        return Err(IoError::CreateDirFailed);
+    }
+
+    var cur: String = String::with_capacity(total);
+    var i: usize = 0;
+
+    // Preserve a leading `/` for absolute paths without calling `mkdir("/")`.
+    if path[0] == 47 {
+        cur.push_byte(47);
+        while i < total && path[i] == 47 {
+            i = i + 1;
+        }
+    }
+
+    while i < total {
+        let start: usize = i;
+        while i < total && path[i] != 47 {
+            i = i + 1;
+        }
+        let comp_len: usize = i - start;
+        if comp_len > 0 {
+            var needs_slash: bool = false;
+            if !cur.is_empty() {
+                let bytes: &[u8] = cur.as_bytes();
+                if bytes[bytes.len() - 1] != 47 {
+                    needs_slash = true;
+                }
+            }
+            if needs_slash {
+                cur.push_byte(47);
+            }
+            var j: usize = start;
+            while j < i {
+                cur.push_byte(path[j]);
+                j = j + 1;
+            }
+            let c_cur: *const u8 = cur.as_c_str();
+            // Invariant: `c_cur` is a valid NUL-terminated path prefix alive across `mkdir`.
+            let rc: i32 = unsafe { mkdir_raw(c_cur, MODE_DIR_0755) };
+            if rc != 0 {
+                let err: i32 = last_errno();
+                if err == EEXIST {
+                    if !is_existing_dir(cur.as_str()) {
+                        return Err(IoError::CreateDirFailed);
+                    }
+                } else if err == EACCES || err == EPERM {
+                    return Err(IoError::PermissionDenied);
+                } else {
+                    return Err(IoError::CreateDirFailed);
+                }
+            }
+        }
+        while i < total && path[i] == 47 {
+            i = i + 1;
+        }
+    }
+
+    return Ok(());
+}

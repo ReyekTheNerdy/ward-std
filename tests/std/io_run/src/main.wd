@@ -1,0 +1,41 @@
+// Tests std::io::{print, println, eprintln}: empty strings, multi-line strings,
+// and literal format specifiers (%s, %d, %n, %%) without printf format-string bugs.
+// mode: run
+// expect-exit: 0
+// expect-stdout:
+// expect-stdout: hello world
+// expect-stdout: line1
+// expect-stdout: line2
+// expect-stdout: line3
+// expect-stdout: line4
+// expect-stdout: %s %d %n %% %x %p
+// expect-stderr: err-line-1
+// expect-stderr: err-fmt: %s %d %n %%
+
+use std::io::{print, println, eprintln};
+
+fn main() -> i32 {
+    // Empty strings: print("") emits nothing, println("") emits a blank line.
+    print("");
+    println("");
+
+    // Piecewise print + println on one line.
+    print("hello");
+    print(" ");
+    println("world");
+
+    // Multi-line strings in print and println.
+    print("line1\nline2\n");
+    println("line3\nline4");
+
+    // Literal printf-like format specifiers must be written verbatim.
+    print("%s %d %n %% ");
+    println("%x %p");
+
+    // Stderr tests: empty line, plain text, and format specifiers.
+    eprintln("");
+    eprintln("err-line-1");
+    eprintln("err-fmt: %s %d %n %%");
+
+    return 0;
+}

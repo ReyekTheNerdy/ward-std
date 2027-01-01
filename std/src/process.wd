@@ -1,0 +1,454 @@
+// Subprocess spawning and output capture via POSIX `fork`, `execvp`, `pipe`, `poll`, and `waitpid`.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use scroll::fs::IoError;
+use scroll::sys::{
+    EACCES,
+    EINTR,
+    ENOENT,
+    EPERM,
+    POLLIN,
+    PollFd,
+    STDERR_FILENO,
+    STDOUT_FILENO,
+    close_fd,
+    dup2_fd,
+    execvp_raw,
+    exit_immediate,
+    fork_raw,
+    has_interior_nul,
+    last_errno,
+    pipe_raw,
+    poll_raw,
+    read_fd,
+    set_cloexec_fd,
+    waitpid_raw,
+    write_fd,
+};
+
+type CStrPtr = *const u8;
+
+pub struct Output {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+pub struct Command {
+    program: String,
+    args: Vec(String),
+}
+
+// Private RAII wrapper guaranteeing deterministic POSIX `close(fd)` on every path.
+struct FdGuard {
+    fd: i32,
+}
+
+impl FdGuard {
+    fn new(fd: i32) -> FdGuard {
+        return FdGuard { fd: fd };
+    }
+
+    fn fd(self: &Self) -> i32 {
+        return self.fd;
+    }
+
+    fn close_now(self: &mut Self) {
+        if self.fd >= 0 {
+            let raw: i32 = self.fd;
+            self.fd = -1;
+            // Invariant: `raw >= 0` is an open descriptor owned by this guard,
+            // and `self.fd` is invalidated before closing so `drop` cannot double-close.
+            unsafe {
+                let _ = close_fd(raw);
+            }
+        }
+    }
+
+    pub fn drop(self: &mut Self) {
+        self.close_now();
+    }
+}
+
+struct Pipe {
+    read_end: FdGuard,
+    write_end: FdGuard,
+}
+
+impl Pipe {
+    fn open() -> Result<Pipe, IoError> {
+        var fds: [i32; 2] = [-1, -1];
+        // Invariant: `fds` is a valid 2-element stack array of `i32` for POSIX `pipe`.
+        let rc: i32 = unsafe { pipe_raw((&mut fds[0]) as *mut i32) };
+        if rc != 0 {
+            return Err(IoError::ReadFailed);
+        }
+        return Ok(Pipe {
+            read_end: FdGuard::new(fds[0]),
+            write_end: FdGuard::new(fds[1]),
+        });
+    }
+}
+
+fn map_exec_errno(err: i32) -> IoError {
+    if err == ENOENT {
+        return IoError::NotFound;
+    }
+    if err == EACCES || err == EPERM {
+        return IoError::PermissionDenied;
+    }
+    return IoError::ReadFailed;
+}
+
+// Child-side helper: writes a 4-byte little-endian `errno` to `fd` using async-signal-safe `write`.
+fn child_report_errno(fd: i32, err: i32) {
+    let u: u32 = err as u32;
+    let bytes: [u8; 4] = [
+        (u & 255) as u8,
+        ((u >> 8) & 255) as u8,
+        ((u >> 16) & 255) as u8,
+        ((u >> 24) & 255) as u8,
+    ];
+    var written: usize = 0;
+    while written < 4 {
+        // Invariant: `bytes` is a 4-byte stack array and `written < 4`.
+        let n: isize = unsafe { write_fd(fd, ((&bytes[0]) as *const u8).add(written), 4 - written) };
+        if n > 0 {
+            written = written + (n as usize);
+        } else if n < 0 && last_errno() == EINTR {
+            continue;
+        } else {
+            break;
+        }
+    }
+}
+
+// Parent-side helper: reads a child exec failure errno (4 bytes) or returns `None` on EOF (exec succeeded).
+fn read_exec_errno(fd: i32) -> Option<i32> {
+    var bytes: [u8; 4] = [0; 4];
+    var got: usize = 0;
+    while got < 4 {
+        // Invariant: `bytes` is a 4-byte writable stack array and `got < 4`.
+        let n: isize = unsafe { read_fd(fd, ((&mut bytes[0]) as *mut u8).add(got), 4 - got) };
+        if n > 0 {
+            got = got + (n as usize);
+        } else if n == 0 {
+            break;
+        } else if last_errno() == EINTR {
+            continue;
+        } else {
+            break;
+        }
+    }
+    if got == 4 {
+        let u: u32 = (bytes[0] as u32)
+            | ((bytes[1] as u32) << 8)
+            | ((bytes[2] as u32) << 16)
+            | ((bytes[3] as u32) << 24);
+        return Some(u as i32);
+    }
+    return None;
+}
+
+fn dup2_retry(oldfd: i32, newfd: i32) -> i32 {
+    while true {
+        // Invariant: `oldfd` and `newfd` are valid pipe/stdio file descriptors in the forked child.
+        let rc: i32 = unsafe { dup2_fd(oldfd, newfd) };
+        if rc < 0 && last_errno() == EINTR {
+            continue;
+        }
+        return rc;
+    }
+    return -1;
+}
+
+fn wait_child(pid: i32) -> Result<i32, IoError> {
+    var raw_status: i32 = 0;
+    while true {
+        // Invariant: `raw_status` is a valid writable `i32` on the stack for POSIX `waitpid`.
+        let waited: i32 = unsafe { waitpid_raw(pid, (&mut raw_status) as *mut i32, 0) };
+        if waited < 0 {
+            if last_errno() == EINTR {
+                continue;
+            }
+            return Err(IoError::ReadFailed);
+        }
+        // Standard POSIX wait status decoding: WIFEXITED => WEXITSTATUS, else 128 + WTERMSIG.
+        let term_sig: i32 = raw_status & 127;
+        if term_sig == 0 {
+            return Ok((raw_status >> 8) & 255);
+        }
+        return Ok(128 + term_sig);
+    }
+    return Err(IoError::ReadFailed);
+}
+
+fn drain_one_pipe(fd_guard: &mut FdGuard, dst: &mut String, buf: &mut [u8; 4096]) -> Result<(), IoError> {
+    // Invariant: `buf` provides 4096 writable bytes on the stack and `fd_guard.fd()` is open.
+    let n: isize = unsafe { read_fd(fd_guard.fd(), (&mut buf[0]) as *mut u8, 4096) };
+    if n > 0 {
+        let count: usize = n as usize;
+        // Invariant: POSIX `read` initialized the first `count <= 4096` bytes of `buf`.
+        let chunk: &str = unsafe { ((&buf[0]) as *const u8).as_slice(count) };
+        dst.push_str(chunk);
+    } else if n == 0 {
+        fd_guard.close_now();
+    } else {
+        if last_errno() != EINTR {
+            return Err(IoError::ReadFailed);
+        }
+    }
+    return Ok(());
+}
+
+fn drain_pipes(
+    out_fd: &mut FdGuard,
+    err_fd: &mut FdGuard,
+    stdout: &mut String,
+    stderr: &mut String,
+) -> Result<(), IoError> {
+    var buf: [u8; 4096] = [0; 4096];
+    while out_fd.fd() >= 0 || err_fd.fd() >= 0 {
+        var pfds: [PollFd; 2] = [
+            PollFd { fd: out_fd.fd(), events: POLLIN, revents: 0 },
+            PollFd { fd: err_fd.fd(), events: POLLIN, revents: 0 },
+        ];
+        // Invariant: `pfds` is a 2-element stack array of `PollFd`; POSIX `poll` safely
+        // ignores any entry with `fd < 0` and zeroes its `revents`.
+        let ready: i32 = unsafe { poll_raw((&mut pfds[0]) as *mut PollFd, 2, -1) };
+        if ready < 0 {
+            if last_errno() == EINTR {
+                continue;
+            }
+            return Err(IoError::ReadFailed);
+        }
+        if out_fd.fd() >= 0 && pfds[0].revents != 0 {
+            drain_one_pipe(&mut *out_fd, &mut *stdout, &mut buf)?;
+        }
+        if err_fd.fd() >= 0 && pfds[1].revents != 0 {
+            drain_one_pipe(&mut *err_fd, &mut *stderr, &mut buf)?;
+        }
+    }
+    return Ok(());
+}
+
+impl Command {
+    pub fn new(program: &str) -> Command {
+        return Command {
+            program: String::from_str(program),
+            args: Vec(String)::new(),
+        };
+    }
+
+    pub fn arg(self: &mut Command, a: &str) -> &mut Command {
+        self.args.push(String::from_str(a));
+        return self;
+    }
+
+    // Builds a NULL-terminated `argv` vector pointing into `self.program` and `self.args`.
+    // Callers must not mutate `self.program` or `self.args` while the returned vector is live.
+    fn build_argv(self: &mut Command) -> Result<Vec(CStrPtr), IoError> {
+        if self.program.is_empty() || has_interior_nul(self.program.as_str()) {
+            return Err(IoError::NotFound);
+        }
+        let argc: usize = self.args.len();
+        var i: usize = 0;
+        while i < argc {
+            let bad: bool = match self.args.get(i) {
+                Some(s) => has_interior_nul(s.as_str()),
+                None => false,
+            };
+            if bad {
+                return Err(IoError::WriteFailed);
+            }
+            i = i + 1;
+        }
+        var argv: Vec(CStrPtr) = Vec(CStrPtr)::with_capacity(argc + 2);
+        argv.push(self.program.as_c_str());
+        var j: usize = 0;
+        while j < argc {
+            let arg_ptr: *const u8 = match self.args.get_mut(j) {
+                Some(s) => s.as_c_str(),
+                None => (0 as usize) as *const u8,
+            };
+            argv.push(arg_ptr);
+            j = j + 1;
+        }
+        argv.push((0 as usize) as *const u8);
+        return Ok(argv);
+    }
+
+    // Spawns the command directly via `fork` + `execvp` (never `/bin/sh`) and returns its exit code.
+    pub fn status(self: &mut Command) -> Result<i32, IoError> {
+        let argv: Vec(CStrPtr) = self.build_argv()?;
+        let prog_ptr: *const u8 = match argv.get(0) {
+            Some(p) => *p,
+            None => { return Err(IoError::NotFound); }
+        };
+
+        var exec_pipe: Pipe = Pipe::open()?;
+        // Invariant: `exec_pipe.write_end` is an open pipe fd; `FD_CLOEXEC` ensures the
+        // kernel closes it automatically upon successful `execvp`.
+        if unsafe { set_cloexec_fd(exec_pipe.write_end.fd()) } != 0 {
+            return Err(IoError::ReadFailed);
+        }
+
+        // Invariant: Child branch executes only async-signal-safe syscalls (`close`, `execvp`,
+        // `write`, `_exit`) without running parent destructors or stdio flushes.
+        let pid: i32 = unsafe { fork_raw() };
+        if pid < 0 {
+            return Err(IoError::ReadFailed);
+        }
+
+        if pid == 0 {
+            let err_read: i32 = exec_pipe.read_end.fd();
+            let err_write: i32 = exec_pipe.write_end.fd();
+            // Invariant: In the child process, close the unused read end and exec directly.
+            unsafe {
+                let _ = close_fd(err_read);
+                let _ = execvp_raw(prog_ptr, argv.as_ptr());
+            }
+            let err_code: i32 = last_errno();
+            child_report_errno(err_write, err_code);
+            // Invariant: Terminate failed-exec child immediately via `_exit` without touching parent state.
+            unsafe {
+                let _ = close_fd(err_write);
+                exit_immediate(127);
+            }
+        }
+
+        exec_pipe.write_end.close_now();
+        let exec_err: Option<i32> = read_exec_errno(exec_pipe.read_end.fd());
+        exec_pipe.read_end.close_now();
+
+        match exec_err {
+            Some(err_code) => {
+                let _ = wait_child(pid);
+                return Err(map_exec_errno(err_code));
+            }
+            None => {}
+        }
+
+        return wait_child(pid);
+    }
+
+    // Spawns the command directly via `fork` + `execvp`, capturing stdout, stderr, and exit code.
+    pub fn output(self: &mut Command) -> Result<Output, IoError> {
+        let argv: Vec(CStrPtr) = self.build_argv()?;
+        let prog_ptr: *const u8 = match argv.get(0) {
+            Some(p) => *p,
+            None => { return Err(IoError::NotFound); }
+        };
+
+        var out_pipe: Pipe = Pipe::open()?;
+        var err_pipe: Pipe = Pipe::open()?;
+        var exec_pipe: Pipe = Pipe::open()?;
+        // Invariant: `exec_pipe.write_end` is an open pipe fd; `FD_CLOEXEC` closes it on `execvp`.
+        if unsafe { set_cloexec_fd(exec_pipe.write_end.fd()) } != 0 {
+            return Err(IoError::ReadFailed);
+        }
+
+        // Invariant: Child branch performs only async-signal-safe syscalls before `execvp`/`_exit`.
+        let pid: i32 = unsafe { fork_raw() };
+        if pid < 0 {
+            return Err(IoError::ReadFailed);
+        }
+
+        if pid == 0 {
+            let out_r: i32 = out_pipe.read_end.fd();
+            let out_w: i32 = out_pipe.write_end.fd();
+            let err_r: i32 = err_pipe.read_end.fd();
+            let err_w: i32 = err_pipe.write_end.fd();
+            let exec_r: i32 = exec_pipe.read_end.fd();
+            let exec_w: i32 = exec_pipe.write_end.fd();
+
+            // Invariant: Close parent-side pipe ends in the child before redirecting stdio.
+            unsafe {
+                let _ = close_fd(out_r);
+                let _ = close_fd(err_r);
+                let _ = close_fd(exec_r);
+            }
+
+            if dup2_retry(out_w, STDOUT_FILENO) < 0 {
+                let e: i32 = last_errno();
+                child_report_errno(exec_w, e);
+                // Invariant: Exit immediately in child on dup2 failure.
+                unsafe { exit_immediate(127); }
+            }
+            if dup2_retry(err_w, STDERR_FILENO) < 0 {
+                let e: i32 = last_errno();
+                child_report_errno(exec_w, e);
+                // Invariant: Exit immediately in child on dup2 failure.
+                unsafe { exit_immediate(127); }
+            }
+
+            // Invariant: Close the original pipe write descriptors once duplicated onto fd 1/2.
+            unsafe {
+                if out_w != STDOUT_FILENO && out_w != STDERR_FILENO {
+                    let _ = close_fd(out_w);
+                }
+                if err_w != STDOUT_FILENO && err_w != STDERR_FILENO {
+                    let _ = close_fd(err_w);
+                }
+                let _ = execvp_raw(prog_ptr, argv.as_ptr());
+            }
+
+            let err_code: i32 = last_errno();
+            child_report_errno(exec_w, err_code);
+            // Invariant: Terminate failed-exec child immediately via `_exit`.
+            unsafe {
+                let _ = close_fd(exec_w);
+                exit_immediate(127);
+            }
+        }
+
+        // Parent closes unused write ends immediately so EOF propagates when the child exits.
+        out_pipe.write_end.close_now();
+        err_pipe.write_end.close_now();
+        exec_pipe.write_end.close_now();
+
+        let exec_err: Option<i32> = read_exec_errno(exec_pipe.read_end.fd());
+        exec_pipe.read_end.close_now();
+
+        match exec_err {
+            Some(err_code) => {
+                out_pipe.read_end.close_now();
+                err_pipe.read_end.close_now();
+                let _ = wait_child(pid);
+                return Err(map_exec_errno(err_code));
+            }
+            None => {}
+        }
+
+        var stdout_buf: String = String::new();
+        var stderr_buf: String = String::new();
+        match drain_pipes(
+            &mut out_pipe.read_end,
+            &mut err_pipe.read_end,
+            &mut stdout_buf,
+            &mut stderr_buf,
+        ) {
+            Ok(_) => {}
+            Err(e) => {
+                out_pipe.read_end.close_now();
+                err_pipe.read_end.close_now();
+                let _ = wait_child(pid);
+                return Err(e);
+            }
+        }
+
+        let code: i32 = wait_child(pid)?;
+        return Ok(Output {
+            exit_code: code,
+            stdout: stdout_buf,
+            stderr: stderr_buf,
+        });
+    }
+
+    // Deterministically drops owned `program` and `args`. Idempotent alongside automatic field drop.
+    pub fn drop(self: &mut Command) {
+        self.args.drop();
+        self.program.drop();
+    }
+}

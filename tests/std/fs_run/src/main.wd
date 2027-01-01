@@ -1,0 +1,165 @@
+// Tests std::fs::{IoError, exists, write_str, read_to_string, create_dir_all}:
+// empty/small/overwrite/>16KB multi-chunk roundtrips, missing file IoError::NotFound,
+// exists before/after, idempotent nested create_dir_all, and error handling.
+// All paths are relative to the runner's isolated temp working directory.
+// mode: run
+// expect-exit: 0
+// expect-stdout: fs ok
+
+use core::cmp::{Eq, str_eq};
+use alloc::string::String;
+use std::fs::{IoError, create_dir_all, exists, read_to_string, write_str};
+use std::io::println;
+
+fn main() -> i32 {
+    // 1. Missing file: exists == false, read_to_string == Err(IoError::NotFound)
+    if exists("missing_ward_file.txt") {
+        return 1;
+    }
+    match read_to_string("missing_ward_file.txt") {
+        Ok(_) => { return 2; }
+        Err(e) => {
+            if !e.eq(&IoError::NotFound) {
+                return 3;
+            }
+        }
+    }
+
+    // 2. Empty file roundtrip
+    match write_str("empty.txt", "") {
+        Ok(_) => {}
+        Err(_) => { return 4; }
+    }
+    if !exists("empty.txt") {
+        return 5;
+    }
+    match read_to_string("empty.txt") {
+        Ok(contents) => {
+            if !contents.is_empty() || contents.len() != 0 {
+                return 6;
+            }
+        }
+        Err(_) => { return 7; }
+    }
+
+    // 3. Small file roundtrip + overwrite truncation
+    let msg: &str = "hello ward fs\nline 2 with %s %d\n";
+    match write_str("small.txt", msg) {
+        Ok(_) => {}
+        Err(_) => { return 8; }
+    }
+    if !exists("small.txt") {
+        return 9;
+    }
+    match read_to_string("small.txt") {
+        Ok(contents) => {
+            if !str_eq(contents.as_str(), msg) {
+                return 10;
+            }
+        }
+        Err(_) => { return 11; }
+    }
+
+    match write_str("small.txt", "short") {
+        Ok(_) => {}
+        Err(_) => { return 12; }
+    }
+    match read_to_string("small.txt") {
+        Ok(contents) => {
+            if !str_eq(contents.as_str(), "short") {
+                return 13;
+            }
+        }
+        Err(_) => { return 14; }
+    }
+
+    // 4. Large (>16 KB, multi-chunk) file roundtrip (20,000 bytes)
+    {
+        var big: String = String::with_capacity(20000);
+        var i: usize = 0;
+        while i < 20000 {
+            let b: u8 = 65 + ((i % 26) as u8); // 'A'..'Z'
+            big.push_byte(b);
+            i = i + 1;
+        }
+        match write_str("large.txt", big.as_str()) {
+            Ok(_) => {}
+            Err(_) => { return 15; }
+        }
+        match read_to_string("large.txt") {
+            Ok(read_back) => {
+                if read_back.len() != 20000 || !read_back.eq(&big) {
+                    return 16;
+                }
+            }
+            Err(_) => { return 17; }
+        }
+    }
+
+    // 5. create_dir_all on nested paths (`a/b/c`), idempotent second call, and file write inside
+    if exists("a/b/c") {
+        return 18;
+    }
+    match create_dir_all("a/b/c") {
+        Ok(_) => {}
+        Err(_) => { return 19; }
+    }
+    if !exists("a/b/c") {
+        return 20;
+    }
+    // Idempotent second call must succeed.
+    match create_dir_all("a/b/c") {
+        Ok(_) => {}
+        Err(_) => { return 21; }
+    }
+    // Repeated and trailing slashes must also work cleanly.
+    match create_dir_all("x//y/z/") {
+        Ok(_) => {}
+        Err(_) => { return 22; }
+    }
+    if !exists("x/y/z") {
+        return 23;
+    }
+
+    match write_str("a/b/c/test.txt", "nested payload") {
+        Ok(_) => {}
+        Err(_) => { return 24; }
+    }
+    match read_to_string("a/b/c/test.txt") {
+        Ok(contents) => {
+            if !str_eq(contents.as_str(), "nested payload") {
+                return 25;
+            }
+        }
+        Err(_) => { return 26; }
+    }
+
+    // 6. Error handling: writing into non-existent parent and creating dir over regular file
+    match write_str("no_such_parent/sub/file.txt", "nope") {
+        Ok(_) => { return 27; }
+        Err(e) => {
+            if !e.eq(&IoError::NotFound) {
+                return 28;
+            }
+        }
+    }
+    match create_dir_all("small.txt") {
+        Ok(_) => { return 29; }
+        Err(e) => {
+            if !e.eq(&IoError::CreateDirFailed) {
+                return 30;
+            }
+        }
+    }
+    match create_dir_all("small.txt/child") {
+        Ok(_) => { return 31; }
+        Err(e) => {
+            if !e.eq(&IoError::CreateDirFailed) {
+                return 32;
+            }
+        }
+    }
+
+    println("fs ok");
+    return 0;
+}

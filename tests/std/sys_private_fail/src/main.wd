@@ -1,0 +1,12 @@
+// Negative compile test: private `std::sys` POSIX bindings must not be accessible externally.
+// mode: check
+// expect-fail
+// expect-stderr: E0311
+// expect-stderr: module 'sys' is private
+
+use std::sys::write_fd;
+
+fn main() -> i32 {
+    let _ = write_fd;
+    return 0;
+}

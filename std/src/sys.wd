@@ -1,0 +1,282 @@
+// Private POSIX / libc FFI bindings for the `std` scroll.
+// Must NOT be re-exported publicly from `std`.
+
+use alloc::string::String;
+
+pub const STDIN_FILENO: i32 = 0;
+pub const STDOUT_FILENO: i32 = 1;
+pub const STDERR_FILENO: i32 = 2;
+
+pub const F_OK: i32 = 0;
+pub const EPERM: i32 = 1;
+pub const ENOENT: i32 = 2;
+pub const EINTR: i32 = 4;
+pub const EACCES: i32 = 13;
+pub const EEXIST: i32 = 17;
+
+pub const MODE_DIR_0755: u32 = 493; // 0o755
+
+pub const F_SETFD: i32 = 2;
+pub const FD_CLOEXEC: i32 = 1;
+pub const POLLIN: i16 = 1;
+
+// Opaque C `FILE` handle representation for `fopen`/`fread`/`fwrite`/`fclose`.
+pub struct CFile {
+    _opaque: u8,
+}
+
+// POSIX `struct pollfd` layout (`int fd; short events; short revents;`).
+pub struct PollFd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
+}
+
+extern "C" fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
+extern "C" fn write(fd: i32, buf: *const u8, count: usize) -> isize;
+extern "C" fn close(fd: i32) -> i32;
+extern "C" fn pipe(fds: *mut i32) -> i32;
+extern "C" fn dup2(oldfd: i32, newfd: i32) -> i32;
+extern "C" fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
+extern "C" fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
+extern "C" fn fork() -> i32;
+extern "C" fn execvp(file: *const u8, argv: *const *const u8) -> i32;
+extern "C" fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+extern "C" fn _exit(status: i32);
+
+extern "C" fn __errno_location() -> *mut i32;
+extern "C" fn getenv(name: *const u8) -> Option<&u8>;
+extern "C" fn strlen(s: *const u8) -> usize;
+extern "C" fn ward_argc() -> i32;
+extern "C" fn ward_argv() -> *const *const u8;
+
+extern "C" fn fopen(path: *const u8, mode: *const u8) -> *mut CFile;
+extern "C" fn fread(ptr: *mut u8, size: usize, nmemb: usize, stream: *mut CFile) -> usize;
+extern "C" fn fwrite(ptr: *const u8, size: usize, nmemb: usize, stream: *mut CFile) -> usize;
+extern "C" fn ferror(stream: *mut CFile) -> i32;
+extern "C" fn fclose(stream: *mut CFile) -> i32;
+extern "C" fn access(path: *const u8, mode: i32) -> i32;
+extern "C" fn mkdir(path: *const u8, mode: u32) -> i32;
+
+// Returns `true` if `s` contains an interior NUL (`0`) byte.
+pub fn has_interior_nul(s: &str) -> bool {
+    let n: usize = s.len();
+    var i: usize = 0;
+    while i < n {
+        if s[i] == 0 {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Clones a NUL-terminated C string into an owned `String`.
+// Caller must guarantee `ptr` is either null or points to a valid NUL-terminated string.
+pub unsafe fn c_str_to_string(ptr: *const u8) -> String {
+    if (ptr as usize) == 0 {
+        return String::new();
+    }
+    // Invariant: Caller guarantees `ptr` is non-null and NUL-terminated.
+    let len: usize = unsafe { strlen(ptr) };
+    if len == 0 {
+        return String::new();
+    }
+    // Invariant: `ptr` is valid for `len` contiguous initialized bytes before the NUL terminator.
+    let slice: &str = unsafe { ptr.as_slice(len) };
+    return String::from_str(slice);
+}
+
+// Returns the current thread-local C `errno` value.
+pub fn last_errno() -> i32 {
+    // Invariant: `__errno_location()` always returns a valid, non-null,
+    // aligned pointer to the calling thread's `errno` storage.
+    unsafe {
+        return __errno_location().read();
+    }
+}
+
+// Reads up to `count` bytes from file descriptor `fd` into `buf` via POSIX `read`.
+// Caller must guarantee `buf` points to at least `count` writable bytes.
+pub unsafe fn read_fd(fd: i32, buf: *mut u8, count: usize) -> isize {
+    // Invariant: Caller guarantees `buf` is valid for `count` writable bytes.
+    unsafe {
+        return read(fd, buf, count);
+    }
+}
+
+// Writes up to `count` bytes from `buf` to file descriptor `fd` via POSIX `write`.
+// Caller must guarantee `buf` points to at least `count` readable bytes.
+pub unsafe fn write_fd(fd: i32, buf: *const u8, count: usize) -> isize {
+    // Invariant: Caller guarantees `buf` is valid for `count` readable bytes.
+    unsafe {
+        return write(fd, buf, count);
+    }
+}
+
+// Closes an open POSIX file descriptor.
+pub unsafe fn close_fd(fd: i32) -> i32 {
+    // Invariant: Caller guarantees `fd` is a valid, unclosed descriptor owned by this call.
+    unsafe {
+        return close(fd);
+    }
+}
+
+// Creates a POSIX pipe, writing `[read_fd, write_fd]` into `fds`.
+// Caller must guarantee `fds` points to at least 2 writable `i32` slots.
+pub unsafe fn pipe_raw(fds: *mut i32) -> i32 {
+    // Invariant: Caller guarantees `fds` is valid for 2 writable `i32` values.
+    unsafe {
+        return pipe(fds);
+    }
+}
+
+// Duplicates `oldfd` onto `newfd` via POSIX `dup2`.
+pub unsafe fn dup2_fd(oldfd: i32, newfd: i32) -> i32 {
+    // Invariant: Caller passes valid file descriptor numbers for POSIX `dup2`.
+    unsafe {
+        return dup2(oldfd, newfd);
+    }
+}
+
+// Sets `FD_CLOEXEC` on file descriptor `fd` via POSIX `fcntl`.
+pub unsafe fn set_cloexec_fd(fd: i32) -> i32 {
+    // Invariant: Caller guarantees `fd` is an open file descriptor.
+    unsafe {
+        return fcntl(fd, F_SETFD, FD_CLOEXEC);
+    }
+}
+
+// Polls `nfds` descriptors in `fds` with `timeout` milliseconds via POSIX `poll`.
+// Caller must guarantee `fds` points to at least `nfds` valid `PollFd` structs.
+pub unsafe fn poll_raw(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32 {
+    // Invariant: Caller guarantees `fds` points to `nfds` valid `PollFd` entries.
+    unsafe {
+        return poll(fds, nfds, timeout);
+    }
+}
+
+// Forks the current process via POSIX `fork`.
+pub unsafe fn fork_raw() -> i32 {
+    // Invariant: Caller ensures child branch only invokes async-signal-safe operations
+    // before `execvp` or `_exit`.
+    unsafe {
+        return fork();
+    }
+}
+
+// Replaces the current process image via POSIX `execvp`.
+// Caller must guarantee `file` is a valid NUL-terminated C string and `argv` is a
+// NULL-terminated array of valid NUL-terminated C strings.
+pub unsafe fn execvp_raw(file: *const u8, argv: *const *const u8) -> i32 {
+    // Invariant: Caller guarantees `file` and `argv` entries are valid NUL-terminated
+    // C strings and `argv` is terminated by a null pointer.
+    unsafe {
+        return execvp(file, argv);
+    }
+}
+
+// Waits for child process `pid` via POSIX `waitpid`.
+// Caller must guarantee `status` points to a valid writable `i32`.
+pub unsafe fn waitpid_raw(pid: i32, status: *mut i32, options: i32) -> i32 {
+    // Invariant: Caller guarantees `status` points to a valid writable `i32`.
+    unsafe {
+        return waitpid(pid, status, options);
+    }
+}
+
+// Terminates the calling process immediately via POSIX `_exit` without running atexit handlers.
+pub unsafe fn exit_immediate(status: i32) {
+    // Invariant: `_exit` terminates the current process immediately with no memory preconditions.
+    unsafe {
+        _exit(status);
+    }
+}
+
+// Queries an environment variable via `libc::getenv`, using `Option<&u8>` NPO for `NULL`.
+// Caller must guarantee `name` points to a valid NUL-terminated C string.
+pub unsafe fn getenv_raw(name: *const u8) -> Option<&u8> {
+    // Invariant: Caller guarantees `name` is a valid NUL-terminated C string.
+    unsafe {
+        return getenv(name);
+    }
+}
+
+// Returns the process argument count saved by Ward's C11 `main` wrapper.
+pub fn runtime_argc() -> i32 {
+    // Invariant: `ward_argc` reads Ward's static runtime `argc` storage with no preconditions.
+    unsafe {
+        return ward_argc();
+    }
+}
+
+// Returns the process argument vector saved by Ward's C11 `main` wrapper.
+pub fn runtime_argv() -> *const *const u8 {
+    // Invariant: `ward_argv` reads Ward's static runtime `argv` pointer with no preconditions.
+    unsafe {
+        return ward_argv();
+    }
+}
+
+// Opens a C stdio stream via `fopen`. Returns null on failure (with `errno` set).
+// Caller must pass valid NUL-terminated C strings for `path` and `mode`.
+pub unsafe fn fopen_raw(path: *const u8, mode: *const u8) -> *mut CFile {
+    // Invariant: Caller guarantees `path` and `mode` are valid NUL-terminated C strings.
+    unsafe {
+        return fopen(path, mode);
+    }
+}
+
+// Reads up to `nmemb` items of `size` bytes from `stream` into `buf`.
+// Caller must guarantee `buf` is writable for `size * nmemb` bytes and `stream` is open.
+pub unsafe fn fread_raw(buf: *mut u8, size: usize, nmemb: usize, stream: *mut CFile) -> usize {
+    // Invariant: Caller guarantees `buf` has capacity `size * nmemb` and `stream` is valid.
+    unsafe {
+        return fread(buf, size, nmemb, stream);
+    }
+}
+
+// Writes up to `nmemb` items of `size` bytes from `buf` to `stream`.
+// Caller must guarantee `buf` is readable for `size * nmemb` bytes and `stream` is open.
+pub unsafe fn fwrite_raw(buf: *const u8, size: usize, nmemb: usize, stream: *mut CFile) -> usize {
+    // Invariant: Caller guarantees `buf` is valid for `size * nmemb` readable bytes and `stream` is valid.
+    unsafe {
+        return fwrite(buf, size, nmemb, stream);
+    }
+}
+
+// Checks the error indicator on an open `FILE*` stream.
+// Caller must guarantee `stream` is a valid, open `CFile` pointer.
+pub unsafe fn ferror_raw(stream: *mut CFile) -> i32 {
+    // Invariant: Caller guarantees `stream` is a valid open `FILE*`.
+    unsafe {
+        return ferror(stream);
+    }
+}
+
+// Closes an open `FILE*` stream via `fclose`.
+// Caller must guarantee `stream` is a valid, unclosed `CFile` pointer.
+pub unsafe fn fclose_raw(stream: *mut CFile) -> i32 {
+    // Invariant: Caller guarantees `stream` is a valid, open `FILE*` closed at most once.
+    unsafe {
+        return fclose(stream);
+    }
+}
+
+// Checks file accessibility via POSIX `access`.
+// Caller must guarantee `path` is a valid NUL-terminated C string.
+pub unsafe fn access_raw(path: *const u8, mode: i32) -> i32 {
+    // Invariant: Caller guarantees `path` is a valid NUL-terminated C string.
+    unsafe {
+        return access(path, mode);
+    }
+}
+
+// Creates a single directory via POSIX `mkdir`.
+// Caller must guarantee `path` is a valid NUL-terminated C string.
+pub unsafe fn mkdir_raw(path: *const u8, mode: u32) -> i32 {
+    // Invariant: Caller guarantees `path` is a valid NUL-terminated C string.
+    unsafe {
+        return mkdir(path, mode);
+    }
+}

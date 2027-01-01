@@ -1,0 +1,75 @@
+// Tests std::env::{get_var, args}: existing env var (PATH), unset env var,
+// empty/interior-NUL env var names, and process argv[0] via ward_argc/ward_argv.
+// Note: named `get_var` because `var` is a reserved keyword in Ward v0.2.
+// mode: run
+// expect-exit: 0
+// expect-stdout: env ok
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use std::env::{args, get_var};
+use std::io::println;
+
+fn main() -> i32 {
+    // 1. Existing environment variable (`PATH`) must be `Some` and non-empty.
+    match get_var("PATH") {
+        Some(path_val) => {
+            if path_val.is_empty() || path_val.len() == 0 {
+                return 1;
+            }
+        }
+        None => {
+            return 2;
+        }
+    }
+
+    // 2. Definitely unset environment variable must be `None`.
+    match get_var("WARD_DEFINITELY_UNSET_VAR_12345") {
+        Some(_) => {
+            return 3;
+        }
+        None => {}
+    }
+
+    // 3. Empty variable name must be `None`.
+    match get_var("") {
+        Some(_) => {
+            return 4;
+        }
+        None => {}
+    }
+
+    // 4. Variable name containing an interior NUL byte must not silently truncate to "PATH".
+    {
+        var nul_name: String = String::from_str("PATH");
+        nul_name.push_byte(0);
+        nul_name.push_str("IGNORED");
+        match get_var(nul_name.as_str()) {
+            Some(_) => {
+                return 5;
+            }
+            None => {}
+        }
+    }
+
+    // 5. `env::args()` returns at least `argv[0]` as a non-empty owned `String`.
+    {
+        let argv: Vec(String) = args();
+        if argv.len() < 1 {
+            return 6;
+        }
+        match argv.get(0) {
+            Some(prog) => {
+                if prog.is_empty() {
+                    return 7;
+                }
+            }
+            None => {
+                return 8;
+            }
+        }
+    }
+
+    println("env ok");
+    return 0;
+}

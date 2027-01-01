@@ -25,6 +25,7 @@ SANITIZER_FLAGS = ("-fsanitize=address,undefined", "-fno-omit-frame-pointer")
 DEFAULT_SUITES = (
     "tests/core",
     "tests/alloc",
+    "tests/std",
     "tests/std_tests",
     "tests/should_fail",
     "tests/repro",

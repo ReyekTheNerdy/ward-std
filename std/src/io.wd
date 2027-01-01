@@ -1,0 +1,42 @@
+// Basic stdout/stderr output routines backed directly by POSIX `write`.
+
+use scroll::sys::{EINTR, STDERR_FILENO, STDOUT_FILENO, last_errno, write_fd};
+
+fn write_all_fd(fd: i32, s: &str) {
+    let total: usize = s.len();
+    if total == 0 {
+        return;
+    }
+    let base: *const u8 = s.as_ptr();
+    var written: usize = 0;
+    while written < total {
+        let remaining: usize = total - written;
+        // Invariant: `written < total` and `s` is a valid byte slice of length `total`,
+        // so `base.add(written)` points to `remaining` readable bytes for POSIX `write`.
+        let n: isize = unsafe { write_fd(fd, base.add(written), remaining) };
+        if n > 0 {
+            written = written + (n as usize);
+        } else if n < 0 {
+            if last_errno() == EINTR {
+                continue;
+            }
+            return;
+        } else {
+            return;
+        }
+    }
+}
+
+pub fn print(s: &str) {
+    write_all_fd(STDOUT_FILENO, s);
+}
+
+pub fn println(s: &str) {
+    write_all_fd(STDOUT_FILENO, s);
+    write_all_fd(STDOUT_FILENO, "\n");
+}
+
+pub fn eprintln(s: &str) {
+    write_all_fd(STDERR_FILENO, s);
+    write_all_fd(STDERR_FILENO, "\n");
+}

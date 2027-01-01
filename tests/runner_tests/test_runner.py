@@ -461,5 +461,14 @@ class TestExecutionAndExpectations(unittest.TestCase):
             self.assertEqual(res.status, tr.Status.PASS, msg=res.message + "\n" + res.stderr)
 
 
+    def test_default_suites_include_all_workspace_scrolls(self) -> None:
+        self.assertIn("tests/core", tr.DEFAULT_SUITES)
+        self.assertIn("tests/alloc", tr.DEFAULT_SUITES)
+        self.assertIn("tests/std", tr.DEFAULT_SUITES)
+        self.assertIn("tests/std_tests", tr.DEFAULT_SUITES)
+        self.assertIn("tests/should_fail", tr.DEFAULT_SUITES)
+        self.assertIn("tests/repro", tr.DEFAULT_SUITES)
+
+
 if __name__ == "__main__":
     unittest.main()

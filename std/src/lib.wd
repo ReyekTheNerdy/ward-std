@@ -1,6 +1,13 @@
-// Ward `std` scroll — depends on `core` and `alloc`.
+// Ward `std` scroll — depends on `core`, `alloc`, and OS/libc bindings inside `unsafe`.
 use core::core_smoke_value;
 use alloc::alloc_smoke_value;
+
+mod sys;
+
+pub mod io;
+pub mod env;
+pub mod fs;
+pub mod process;
 
 pub fn std_smoke_value() -> i32 {
     return core_smoke_value() + alloc_smoke_value();

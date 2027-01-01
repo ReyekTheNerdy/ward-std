@@ -1,0 +1,9 @@
+[scroll]
+name = "sys_private_fail"
+version = "0.1.0"
+entry = "src/main.wd"
+
+[dependencies]
+core = { path = "../../../core" }
+alloc = { path = "../../../alloc" }
+std = { path = "../../../std" }

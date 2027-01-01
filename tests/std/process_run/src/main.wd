@@ -1,0 +1,160 @@
+// Tests std::process::{Command, Output}:
+// - `echo "hello world"` preserves spaces verbatim (no `/bin/sh` splitting)
+// - `sh -c "echo out; echo err >&2; exit 7"` captures stdout, stderr, and exit code 7
+// - `true` -> Ok(0), `false` -> Ok(1)
+// - missing executable returns Err(IoError::NotFound) without crashing parent
+// - multi-arg roundtrip invoking self (`env::args()[0]`) verifies verbatim spaces/quotes/empty args
+// - large simultaneous stdout + stderr output verifies no pipe deadlock
+// mode: run
+// expect-exit: 0
+// expect-stdout: process ok
+
+use core::cmp::{Eq, str_eq};
+use alloc::string::String;
+use alloc::vec::Vec;
+use std::env::args;
+use std::fs::IoError;
+use std::io::{eprintln, print, println};
+use std::process::{Command, Output};
+
+fn main() -> i32 {
+    // Child helper mode for testing multi-argument forwarding through Command -> env::args().
+    {
+        let argv: Vec(String) = args();
+        if argv.len() >= 2 {
+            match argv.get(1) {
+                Some(flag) => {
+                    if str_eq(flag.as_str(), "--child-echo-args") {
+                        if argv.len() != 5 {
+                            return 91;
+                        }
+                        match argv.get(2) {
+                            Some(a) => { if !str_eq(a.as_str(), "hello world") { return 92; } }
+                            None => { return 92; }
+                        }
+                        match argv.get(3) {
+                            Some(b) => { if !str_eq(b.as_str(), "") { return 93; } }
+                            None => { return 93; }
+                        }
+                        match argv.get(4) {
+                            Some(c) => { if !str_eq(c.as_str(), "a'b\"c $HOME") { return 94; } }
+                            None => { return 94; }
+                        }
+                        print("child-ok");
+                        eprintln("child-err");
+                        return 0;
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    // 1. `echo "hello world"` captures `"hello world\n"` with exit_code == 0 (no splitting),
+    // and calling `output()` twice on the same `Command` works without corrupting args.
+    {
+        var cmd: Command = Command::new("echo");
+        match cmd.arg("hello world").output() {
+            Ok(out) => {
+                if out.exit_code != 0 { return 1; }
+                if !str_eq(out.stdout.as_str(), "hello world\n") { return 2; }
+                if !out.stderr.is_empty() { return 3; }
+            }
+            Err(_) => { return 4; }
+        }
+        match cmd.output() {
+            Ok(out2) => {
+                if out2.exit_code != 0 { return 26; }
+                if !str_eq(out2.stdout.as_str(), "hello world\n") { return 27; }
+            }
+            Err(_) => { return 28; }
+        }
+    }
+
+    // 2. `sh -c "echo out; echo err >&2; exit 7"` captures stdout, stderr, and exit_code == 7.
+    {
+        var cmd: Command = Command::new("sh");
+        match cmd.arg("-c").arg("echo out; echo err >&2; exit 7").output() {
+            Ok(out) => {
+                if out.exit_code != 7 { return 5; }
+                if !str_eq(out.stdout.as_str(), "out\n") { return 6; }
+                if !str_eq(out.stderr.as_str(), "err\n") { return 7; }
+            }
+            Err(_) => { return 8; }
+        }
+    }
+
+    // 3. `true` -> Ok(0), `false` -> Ok(1).
+    {
+        var cmd_true: Command = Command::new("true");
+        match cmd_true.status() {
+            Ok(code) => { if code != 0 { return 9; } }
+            Err(_) => { return 10; }
+        }
+
+        var cmd_false: Command = Command::new("false");
+        match cmd_false.status() {
+            Ok(code) => { if code != 1 { return 11; } }
+            Err(_) => { return 12; }
+        }
+    }
+
+    // 4. Missing executable returns Err(IoError::NotFound) cleanly for both status() and output().
+    {
+        var missing_s: Command = Command::new("ward_definitely_nonexistent_exec_98765");
+        match missing_s.status() {
+            Ok(_) => { return 13; }
+            Err(e) => { if !e.eq(&IoError::NotFound) { return 14; } }
+        }
+
+        var missing_o: Command = Command::new("ward_definitely_nonexistent_exec_98765");
+        match missing_o.output() {
+            Ok(_) => { return 15; }
+            Err(e) => { if !e.eq(&IoError::NotFound) { return 16; } }
+        }
+    }
+
+    // 5. Verbatim argument passing (spaces, empty string, quotes, `$HOME`) roundtripped into `env::args()`.
+    {
+        let self_argv: Vec(String) = args();
+        let self_exe: &String = match self_argv.get(0) {
+            Some(p) => p,
+            None => { return 17; }
+        };
+        var cmd: Command = Command::new(self_exe.as_str());
+        match cmd
+            .arg("--child-echo-args")
+            .arg("hello world")
+            .arg("")
+            .arg("a'b\"c $HOME")
+            .output()
+        {
+            Ok(out) => {
+                if out.exit_code != 0 { return 18; }
+                if !str_eq(out.stdout.as_str(), "child-ok") { return 19; }
+                if !str_eq(out.stderr.as_str(), "child-err\n") { return 20; }
+            }
+            Err(_) => { return 21; }
+        }
+    }
+
+    // 6. Multi-chunk output across both stdout and stderr (>70 KB on stderr first) without pipe deadlock.
+    {
+        var cmd: Command = Command::new("sh");
+        match cmd
+            .arg("-c")
+            .arg("i=0; while [ $i -lt 2000 ]; do printf '1234567890123456789012345678901234567890\\n' >&2; i=$((i+1)); done; printf 'stdout-after-big-stderr'")
+            .output()
+        {
+            Ok(out) => {
+                if out.exit_code != 0 { return 22; }
+                if out.stderr.len() != 82000 { return 23; }
+                if !str_eq(out.stdout.as_str(), "stdout-after-big-stderr") { return 24; }
+            }
+            Err(_) => { return 25; }
+        }
+    }
+
+    println("process ok");
+    return 0;
+}

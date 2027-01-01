@@ -1,0 +1,18 @@
+// Minimal compiler-gap reproducer: raw pointer types (`*const T` / `*mut T`)
+// are not yet accepted directly in expression position as `comptime` type-call arguments.
+// Currently worked around privately via `type CStrPtr = *const u8;` in `std::process`.
+// mode: check
+// xfail: raw pointer types (*const T / *mut T) fail to parse in comptime type-call arguments (E0201)
+
+fn Boxed(comptime T: type) -> type {
+    return struct {
+        val: T,
+    };
+}
+
+fn main() -> i32 {
+    let x: u8 = 0;
+    let b: Boxed(*const u8) = Boxed(*const u8) { val: (&x) as *const u8 };
+    let _ = b;
+    return 0;
+}
