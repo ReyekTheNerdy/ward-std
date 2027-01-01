@@ -49,12 +49,16 @@ fn checked_align_or_abort(addr: usize, align: usize) -> usize {
     };
 }
 
-// Multi-trait bounds (`comptime K: Hash + Eq`) are not yet parsed in `ward 0.2.0`;
-// enforce both traits at compile time via `comptime assert(K.implements(...))`.
-pub fn HashMap(comptime K: type, comptime V: type) -> type {
-    comptime assert(K.implements(Hash), "HashMap key type K must implement core::hash::Hash");
-    comptime assert(K.implements(Eq), "HashMap key type K must implement core::cmp::Eq");
+fn capacity_for_entries(min_entries: usize) -> usize {
+    let needed_scaled: usize = checked_mul_or_abort(min_entries, 10);
+    var cap: usize = INITIAL_CAP;
+    while checked_mul_or_abort(cap, 7) <= needed_scaled {
+        cap = checked_mul_or_abort(cap, 2);
+    }
+    return cap;
+}
 
+pub fn HashMap(comptime K: Hash + Eq, comptime V: type) -> type {
     return struct {
         raw: *mut u8,
         states: *mut u8,
@@ -77,12 +81,67 @@ pub fn HashMap(comptime K: type, comptime V: type) -> type {
             };
         }
 
+        // Creates an empty `HashMap(K, V)` with space for at least `min_entries`
+        // entries without rehashing. Does not allocate when `min_entries == 0`.
+        pub fn with_capacity(min_entries: usize) -> Self {
+            var map: Self = Self::new();
+            if min_entries > 0 {
+                let target_cap: usize = capacity_for_entries(min_entries);
+                map.rehash(target_cap);
+            }
+            return map;
+        }
+
         pub fn len(self: &Self) -> usize {
             return self.len;
         }
 
         pub fn is_empty(self: &Self) -> bool {
             return self.len == 0;
+        }
+
+        pub fn capacity(self: &Self) -> usize {
+            return self.cap;
+        }
+
+        // Drops all live `(K, V)` entries and resets all slots to `Empty` while
+        // preserving the allocated table capacity.
+        pub fn clear(self: &mut Self) {
+            if self.cap == 0 {
+                return;
+            }
+            let cap: usize = self.cap;
+            self.len = 0;
+            self.tombstones = 0;
+            var i: usize = 0;
+            while i < cap {
+                // Invariant: `0 <= i < cap`; reading and clearing `states[i]` before
+                // dropping `K` and `V` ensures every `SLOT_OCCUPIED` entry is dropped
+                // once and `Empty`/`Tombstone` slots are never dropped.
+                let st: u8 = unsafe { self.states.add(i).read() };
+                if st != SLOT_EMPTY {
+                    unsafe {
+                        self.states.add(i).write(SLOT_EMPTY);
+                    }
+                    if st == SLOT_OCCUPIED {
+                        comptime if K.needs_drop() {
+                            let kp: *mut K = Self::key_ptr_at(self.keys, i);
+                            // Invariant: Slot `i` was `SLOT_OCCUPIED`; drop `K` once.
+                            unsafe {
+                                kp.drop_in_place();
+                            }
+                        }
+                        comptime if V.needs_drop() {
+                            let vp: *mut V = Self::val_ptr_at(self.vals, i);
+                            // Invariant: Slot `i` was `SLOT_OCCUPIED`; drop `V` once.
+                            unsafe {
+                                vp.drop_in_place();
+                            }
+                        }
+                    }
+                }
+                i = i + 1;
+            }
         }
 
         fn key_ptr_at(keys: *mut K, idx: usize) -> *mut K {

@@ -1,0 +1,26 @@
+// Compile-time bound test: `HashMap(K, V)` rejects key types implementing `Hash`
+// but missing `Eq` (`E0504`).
+// mode: check
+// expect-fail
+// expect-stderr: E0504
+// expect-stderr: Eq
+
+use core::hash::Hash;
+use alloc::hashmap::HashMap;
+
+struct OnlyHash {
+    x: i32,
+}
+
+impl Hash for OnlyHash {
+    fn hash(self: &Self) -> u64 {
+        return self.x.hash();
+    }
+}
+
+type BadMap = HashMap(OnlyHash, i32);
+
+fn main() -> i32 {
+    let _m: BadMap = BadMap::new();
+    return 0;
+}

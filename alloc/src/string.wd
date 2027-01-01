@@ -6,6 +6,8 @@ use scroll::vec::Vec;
 
 type ByteVec = Vec(u8);
 
+static EMPTY_C_STR: [u8; 1] = [0];
+
 pub struct String {
     buf: ByteVec,
 }
@@ -13,6 +15,10 @@ pub struct String {
 impl String {
     pub fn new() -> String {
         return String { buf: ByteVec::new() };
+    }
+
+    pub fn with_capacity(cap: usize) -> String {
+        return String { buf: ByteVec::with_capacity(cap) };
     }
 
     pub fn from_str(s: &str) -> String {
@@ -33,9 +39,17 @@ impl String {
         return self.buf.as_slice();
     }
 
-    // Ensures capacity for `len + 1`, writes a NUL byte at `bytes[len]` without
-    // changing `self.len()`, and returns a non-null C-string pointer.
+    pub fn as_bytes(self: &Self) -> &[u8] {
+        return self.buf.as_slice();
+    }
+
+    // Returns a non-null NUL-terminated C-string pointer without changing `self.len()`.
+    // Unallocated empty strings return a static `"\0"` without heap allocation;
+    // otherwise ensures capacity for `len + 1` and writes `'\0'` at `bytes[len]`.
     pub fn as_c_str(self: &mut Self) -> *const u8 {
+        if self.buf.capacity() == 0 {
+            return (&EMPTY_C_STR[0]) as *const u8;
+        }
         self.buf.reserve(1);
         let n: usize = self.buf.len();
         let ptr: *mut u8 = self.buf.as_mut_ptr();

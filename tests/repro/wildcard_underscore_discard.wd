@@ -1,0 +1,19 @@
+// Minimal reproducer: `let _ = expr;` is treated as a regular binding named `_` rather
+// than a wildcard discard (`E0301: duplicate binding '_' in the same scope`).
+// mode: run
+// expect-exit: 0
+// expect-stdout: wildcard ok
+// xfail: ward 0.2.0 treats `let _ =` as a named binding instead of a wildcard discard
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+fn make_val(n: i32) -> i32 {
+    return n + 1;
+}
+
+fn main() -> i32 {
+    let _ = make_val(1);
+    let _ = make_val(2);
+    unsafe { puts("wildcard ok"); }
+    return 0;
+}

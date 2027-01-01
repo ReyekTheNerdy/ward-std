@@ -1,0 +1,16 @@
+// Compile-time soundness test: `Arena::alloc_slice` must reject non-Copy element
+// types (such as `String`) to prevent bitwise duplication of owning handles.
+// mode: check
+// expect-fail
+// expect-stderr: E0501
+// expect-stderr: Copy
+
+use alloc::arena::Arena;
+use alloc::string::String;
+
+fn main() -> i32 {
+    var arena: Arena = Arena::new();
+    let arr: [String; 1] = [String::from_str("owned")];
+    let _copied: &[String] = arena.alloc_slice(String, &arr);
+    return 0;
+}

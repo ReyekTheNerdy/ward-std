@@ -104,11 +104,16 @@ Standalone `.wd` tests and scroll-directory tests (either leading `//` comments 
 
 ## Known Compiler Notes (`ward 0.2.0`)
 
-- Parameterized `impl(comptime ...)` templates (`impl(comptime T: type) Option<T>`, `impl(comptime T: type, comptime E: type) Result<T, E>`, `impl(comptime T: Eq) Eq for &[T]` / `[T; N]` / `Option<T>` / `Result<T, E>`), non-receiver `Self` in trait signatures, direct trait method calls on primitives and general types, and literal `()` as a `comptime T: type` / `comptime T: Trait` argument are all supported and verified in `tests/core/`.
-- Multi-trait bounds (`comptime K: Hash + Eq`) are not yet parsed in `ward 0.2.0` (tracked as an `XFAIL` reproducer in [`tests/repro/comptime_multi_trait_bound.wd`](tests/repro/comptime_multi_trait_bound.wd)); `alloc::hashmap::HashMap(K, V)` enforces both traits at compile time via `comptime assert(K.implements(Hash), ...)` and `comptime assert(K.implements(Eq), ...)`.
+- Parameterized `impl(comptime ...)` templates (`impl(comptime T: type) Option<T>`, `impl(comptime T: type, comptime E: type) Result<T, E>`, `impl(comptime T: Eq) Eq for &[T]` / `[T; N]` / `Option<T>` / `Result<T, E>`), multi-trait `comptime` bounds (`comptime K: Hash + Eq`), non-nesting block comments (`/* ... */`), non-receiver `Self` in trait signatures, direct trait method calls on primitives and general types, and literal `()` as a `comptime T: type` / `comptime T: Trait` argument are all supported and verified across `tests/core/` and `tests/alloc/`.
 - Methods with `comptime` parameters that are invoked via dot-call syntax (such as `arena.alloc(T, val)` and `arena.alloc_slice(T, src)`) must place `self` as the first parameter.
 - In expression position (e.g., `comptime` type arguments), `&[T]` parses as taking a reference to an array literal; bind a type alias (e.g., `type I32Slice = &[i32];`) when passing a slice type in expression position.
-- Any future upstream compiler gaps should be isolated as `XFAIL` reproducers under `tests/repro/` rather than worked around with distorted APIs.
+- Tracked `XFAIL` compiler gaps under `tests/repro/` affecting `alloc`:
+  - [`conditional_trait_impl_on_comptime_struct.wd`](tests/repro/conditional_trait_impl_on_comptime_struct.wd) — `impl(comptime T: Eq) Eq for Boxed(T)` does not match `comptime -> type` instantiations (blocks conditional `Eq`/`Hash` on `Vec(T)`).
+  - [`comptime_type_call_assoc_fn.wd`](tests/repro/comptime_type_call_assoc_fn.wd) — `Boxed(i32)::new(...)` fails to parse (requires top-level `type` aliases).
+  - [`nested_comptime_type_call.wd`](tests/repro/nested_comptime_type_call.wd) — helper `comptime -> type` calls in expression position inside another `comptime -> type` body fail (`E0303`).
+  - [`zst_dangling_deref_c11.wd`](tests/repro/zst_dangling_deref_c11.wd) — C11 backend emits real memory dereferences for ZST `&T`/`&mut T`, requiring a static sentinel in `alloc::raw::dangling_mut`.
+  - [`unsafe_return_in_comptime_if.wd`](tests/repro/unsafe_return_in_comptime_if.wd) — `return` inside `unsafe { ... }` within `comptime if` triggers `E0307`.
+  - [`wildcard_underscore_discard.wd`](tests/repro/wildcard_underscore_discard.wd) — `let _ = ...` is treated as a regular binding name (`E0301` on reuse in the same scope).
 
 ---
 

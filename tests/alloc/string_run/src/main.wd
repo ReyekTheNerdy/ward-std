@@ -115,6 +115,17 @@ fn main() -> i32 {
         if single.hash() != 0xaf63dc4c8601ec8c { return 48; }
     }
 
+    // 6. with_capacity and as_bytes
+    {
+        var s_cap: String = String::with_capacity(32);
+        if s_cap.len() != 0 || !s_cap.is_empty() { return 50; }
+        s_cap.push_str("abc");
+        let bytes: &[u8] = s_cap.as_bytes();
+        if bytes.len() != 3 || bytes[0] != 97 || bytes[1] != 98 || bytes[2] != 99 {
+            return 51;
+        }
+    }
+
     unsafe { puts("string ok"); }
     return 0;
 }

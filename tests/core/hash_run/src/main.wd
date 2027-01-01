@@ -6,6 +6,7 @@
 // expect-exit: 0
 // expect-stdout: hash ok
 
+use core::cmp::Eq;
 use core::hash::{Hash, fnv1a_bytes, hash_str, hash_dyn, FNV_OFFSET_BASIS};
 
 extern "C" fn puts(s: *const u8) -> i32;
@@ -22,8 +23,18 @@ impl Hash for UserId {
     }
 }
 
+impl Eq for UserId {
+    fn eq(self: &Self, other: &Self) -> bool {
+        return self.raw == other.raw;
+    }
+}
+
 fn hash_generic(comptime T: Hash, v: &T) -> u64 {
     return v.hash();
+}
+
+fn hash_and_eq_match(comptime T: Hash + Eq, a: &T, b: &T) -> bool {
+    return a.hash() == b.hash() && a.eq(b);
 }
 
 fn main() -> i32 {
@@ -135,6 +146,23 @@ fn main() -> i32 {
     if res_ok.hash() == res_err.hash() { return 46; }
     if res_ok.hash() == res_ok2.hash() { return 47; }
     if hash_dyn(&res_ok) != res_ok.hash() { return 48; }
+
+    // 6. Multi-trait comptime bounds (`comptime T: Hash + Eq`) across core types
+    let unit_v2: () = ();
+    let s_foobar2: &str = "foobar";
+    let arr1_copy: [i32; 3] = [1, 2, 3];
+    let sl1_copy: &[i32] = &arr1_copy;
+    let opt_some2: Option<i32> = Some(0);
+    let res_ok_copy: Result<i32, i32> = Ok(5);
+    let id1_copy: UserId = UserId { raw: 0x0123456789abcdef };
+    if !hash_and_eq_match((), &unit_v, &unit_v2) { return 50; }
+    if !hash_and_eq_match(i32, &i32_b, &i32_b) || hash_and_eq_match(i32, &i32_a, &i32_b) { return 51; }
+    if !hash_and_eq_match(&str, &s_foobar, &s_foobar2) || hash_and_eq_match(&str, &s_a, &s_foobar) { return 52; }
+    if !hash_and_eq_match(I32Slice, &sl1, &sl1_copy) || hash_and_eq_match(I32Slice, &sl1, &sl2) { return 53; }
+    if !hash_and_eq_match([i32; 3], &arr1, &arr1_copy) || hash_and_eq_match([i32; 3], &arr1, &arr2) { return 54; }
+    if !hash_and_eq_match(Option<i32>, &opt_some, &opt_some2) || hash_and_eq_match(Option<i32>, &opt_some, &opt_none) { return 55; }
+    if !hash_and_eq_match(Result<i32, i32>, &res_ok, &res_ok_copy) || hash_and_eq_match(Result<i32, i32>, &res_ok, &res_err) { return 56; }
+    if !hash_and_eq_match(UserId, &id1, &id1_copy) || hash_and_eq_match(UserId, &id1, &id2) { return 57; }
 
     unsafe { puts("hash ok"); }
     return 0;

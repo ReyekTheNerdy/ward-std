@@ -171,31 +171,78 @@ impl Arena {
     }
 
     // Copies `src` into arena memory and returns a shared slice tied to `&'a mut Arena`.
+    // Requires `T` to be `Copy` so bitwise duplication cannot alias owning handles.
     // Handles empty slices and ZSTs without allocating heap memory.
     pub fn alloc_slice<'a>(self: &'a mut Arena, comptime T: type, src: &[T]) -> &'a [T] {
+        comptime assert(T.is_copy(), "Arena::alloc_slice requires a Copy element type");
         let count: usize = src.len();
         if count == 0 || (T.size() as usize) == 0 {
             let p: *const T = dangling_mut(T) as *const T;
             // Invariant: Either `count == 0` (slice is empty and never dereferenced) or
             // `T` is zero-sized (`dangling_mut(T)` points to valid static ZST storage).
-            unsafe {
-                return p.as_slice(count);
-            }
+            let s: &[T] = unsafe { p.as_slice(count) };
+            return s;
         }
         let byte_len: usize = checked_mul_or_abort(count, size_of(T));
         let raw: *mut u8 = self.alloc_raw(byte_len, align_of(T));
         let dst: *mut T = raw as *mut T;
         // Invariant: `dst` is a freshly allocated, aligned buffer of `count` elements of `T`
         // that cannot overlap `src`, and remains live until `self` is dropped.
-        unsafe {
+        let s: &[T] = unsafe {
             copy_nonoverlapping(T, src.as_ptr(), dst, count);
-            return (dst as *const T).as_slice(count);
+            (dst as *const T).as_slice(count)
+        };
+        return s;
+    }
+
+    // Copies `src` into arena memory and returns a mutable slice tied to `&'a mut Arena`.
+    // Requires `T` to be `Copy` so bitwise duplication cannot alias owning handles.
+    pub fn alloc_slice_mut<'a>(self: &'a mut Arena, comptime T: type, src: &[T]) -> &'a mut [T] {
+        comptime assert(T.is_copy(), "Arena::alloc_slice_mut requires a Copy element type");
+        let count: usize = src.len();
+        if count == 0 || (T.size() as usize) == 0 {
+            let p: *mut T = dangling_mut(T);
+            // Invariant: Either `count == 0` (slice is empty and never dereferenced) or
+            // `T` is zero-sized (`dangling_mut(T)` points to valid static ZST storage).
+            let s: &mut [T] = unsafe { p.as_mut_slice(count) };
+            return s;
         }
+        let byte_len: usize = checked_mul_or_abort(count, size_of(T));
+        let raw: *mut u8 = self.alloc_raw(byte_len, align_of(T));
+        let dst: *mut T = raw as *mut T;
+        // Invariant: `dst` is a freshly allocated, aligned buffer of `count` elements of `T`
+        // that cannot overlap `src`, and remains live until `self` is dropped.
+        let s: &mut [T] = unsafe {
+            copy_nonoverlapping(T, src.as_ptr(), dst, count);
+            dst.as_mut_slice(count)
+        };
+        return s;
     }
 
     // Copies UTF-8 string slice `s` into arena memory.
     pub fn alloc_str<'a>(self: &'a mut Arena, s: &str) -> &'a str {
         return self.alloc_slice(u8, s);
+    }
+
+    // Releases all older chunks and resets the retained head chunk's bump offset to `0`
+    // for reuse across passes without reallocating the primary chunk.
+    pub fn reset(self: &mut Arena) {
+        if (self.head as usize) == 0 {
+            return;
+        }
+        // Invariant: `self.head` is non-null and exclusively borrowed via `&mut self`,
+        // so no arena references remain live. Freeing `prev` chunks and zeroing `used`
+        // leaves `self.head` as a single clean chunk.
+        unsafe {
+            var cur: *mut Chunk = (*self.head).prev;
+            (*self.head).prev = null_chunk();
+            (*self.head).used = 0;
+            while (cur as usize) != 0 {
+                let prev: *mut Chunk = (*cur).prev;
+                dealloc_bytes(cur as *mut u8);
+                cur = prev;
+            }
+        }
     }
 
     // Frees all chunks owned by the arena. Idempotent if called more than once.

@@ -1,7 +1,8 @@
-// Compile-time guard test: `HashMap(K, V)` rejects key types that do not implement `Hash`.
+// Compile-time bound test: `HashMap(K, V)` rejects key types missing `Hash` (`E0504`).
 // mode: check
 // expect-fail
-// expect-stderr: must implement core::hash::Hash
+// expect-stderr: E0504
+// expect-stderr: Hash
 
 use alloc::hashmap::HashMap;
 

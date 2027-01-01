@@ -331,6 +331,50 @@ fn main() -> i32 {
     let s_end: i32 = unsafe { DROP_SUM };
     if c_end != 31 || s_end != 1465 { return 71; }
 
+    // 7. with_capacity, capacity, and clear() exact drop counts + reuse
+    {
+        let m0: IntMap = IntMap::with_capacity(0);
+        if m0.len() != 0 || m0.capacity() != 0 { return 80; }
+
+        var pre: StrResMap = StrResMap::with_capacity(20);
+        let init_cap: usize = pre.capacity();
+        if init_cap < 32 || !pre.is_empty() { return 81; }
+
+        var i: i32 = 1;
+        while i <= 15 {
+            let _old: Option<Resource> = pre.insert(make_key("k", i), Resource { id: i });
+            i = i + 1;
+        }
+        // Must not have grown past initial preallocated capacity
+        if pre.capacity() != init_cap || pre.len() != 15 { return 82; }
+
+        // Remove one to create a tombstone, then clear() must drop the 14 remaining items
+        {
+            let rm_key: String = make_key("k", 5);
+            match pre.remove(&rm_key) {
+                Some(r) => { if r.id != 5 { return 83; } }
+                None => { return 83; }
+            }
+        }
+        // 31 + 1 = 32 drops, sum = 1465 + 5 = 1470
+        if unsafe { DROP_COUNT } != 32 || unsafe { DROP_SUM } != 1470 { return 84; }
+
+        pre.clear();
+        // Sum of 1..=15 is 120; remaining 14 sum = 115 -> 32 + 14 = 46 drops, sum = 1585
+        if pre.len() != 0 || !pre.is_empty() || pre.capacity() != init_cap { return 85; }
+        if unsafe { DROP_COUNT } != 46 || unsafe { DROP_SUM } != 1585 { return 86; }
+
+        // Verify previously inserted key is gone and map is reusable after clear()
+        {
+            let check_k: String = make_key("k", 1);
+            if pre.contains(&check_k) { return 87; }
+        }
+        let _re: Option<Resource> = pre.insert(make_key("after", 1), Resource { id: 500 });
+        if pre.len() != 1 { return 88; }
+    }
+    // Dropping `pre` drops the 1 reused Resource(500) -> 47 drops, sum = 2085
+    if unsafe { DROP_COUNT } != 47 || unsafe { DROP_SUM } != 2085 { return 89; }
+
     unsafe { puts("hashmap ok"); }
     return 0;
 }

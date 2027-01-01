@@ -153,6 +153,33 @@ fn main() -> i32 {
         }
     }
 
+    // 9. alloc_slice_mut (non-empty, empty, and ZST)
+    {
+        let src: [u32; 3] = [1, 2, 3];
+        let mut_sl: &mut [u32] = arena.alloc_slice_mut(u32, &src);
+        if mut_sl.len() != 3 || mut_sl[0] != 1 || mut_sl[2] != 3 { return 20; }
+        mut_sl[1] = 200;
+        if mut_sl[1] != 200 || src[1] != 2 { return 21; }
+    }
+    {
+        let empty_u32_2: [u32; 0] = [];
+        let mut_empty: &mut [u32] = arena.alloc_slice_mut(u32, &empty_u32_2);
+        if mut_empty.len() != 0 { return 22; }
+    }
+
+    // 10. reset() frees older chunks and reuses retained chunk cleanly
+    {
+        arena.reset();
+        let after_reset: &mut u64 = arena.alloc(u64, 0x55AA55AA);
+        if *after_reset != 0x55AA55AA { return 23; }
+    }
+    {
+        var empty_reset: Arena = Arena::new();
+        empty_reset.reset();
+        let v: &mut i32 = empty_reset.alloc(i32, 77);
+        if *v != 77 { return 24; }
+    }
+
     unsafe { puts("arena ok"); }
     return 0;
 }
