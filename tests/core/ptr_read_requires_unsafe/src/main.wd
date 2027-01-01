@@ -1,0 +1,13 @@
+// Calling core::ptr::read outside `unsafe` must fail compilation.
+// mode: check
+// expect-fail
+// expect-stderr: E0304
+
+use core::ptr::read;
+
+fn main() -> i32 {
+    let x: i32 = 1;
+    let p: *const i32 = &x as *const i32;
+    let y: i32 = read(i32, p);
+    return y;
+}

@@ -1,0 +1,96 @@
+// Tests core::hash::{Hash, fnv1a_bytes, hash_str, hash_dyn} including exact FNV-1a
+// reference vectors, unsigned wrapping under UBSan, custom struct Hash, and all 8 primitive impls.
+// mode: run
+// expect-exit: 0
+// expect-stdout: hash ok
+
+use core::hash::{Hash, fnv1a_bytes, hash_str, hash_dyn, FNV_OFFSET_BASIS};
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+struct UserId {
+    raw: u64,
+}
+
+impl Hash for UserId {
+    fn hash(self: &Self) -> u64 {
+        return hash_dyn(&self.raw);
+    }
+}
+
+fn hash_generic_struct(comptime T: Hash, v: &T) -> u64 {
+    return v.hash();
+}
+
+fn main() -> i32 {
+    // 1. Official 64-bit FNV-1a reference test vectors
+    if fnv1a_bytes("") != 0xcbf29ce484222325 { return 1; }
+    if fnv1a_bytes("") != FNV_OFFSET_BASIS { return 2; }
+    if fnv1a_bytes("a") != 0xaf63dc4c8601ec8c { return 3; }
+    if fnv1a_bytes("foobar") != 0x85944171f73967e8 { return 4; }
+    if hash_str("") != 0xcbf29ce484222325 { return 5; }
+    if hash_str("a") != 0xaf63dc4c8601ec8c { return 6; }
+    if hash_str("foobar") != 0x85944171f73967e8 { return 7; }
+
+    // Distinct inputs produce distinct hashes
+    if hash_str("foo") == hash_str("bar") { return 8; }
+    if hash_str("ab") == hash_str("ba") { return 9; }
+
+    // Raw byte slice test
+    let raw_bytes: [u8; 6] = [b'f', b'o', b'o', b'b', b'a', b'r'];
+    if fnv1a_bytes(&raw_bytes) != 0x85944171f73967e8 { return 10; }
+
+    // 2. Comptime trait implementation checks on all 8 primitives
+    comptime assert(bool.implements(Hash), "bool must implement Hash");
+    comptime assert(u8.implements(Hash), "u8 must implement Hash");
+    comptime assert(u32.implements(Hash), "u32 must implement Hash");
+    comptime assert(u64.implements(Hash), "u64 must implement Hash");
+    comptime assert(i32.implements(Hash), "i32 must implement Hash");
+    comptime assert(i64.implements(Hash), "i64 must implement Hash");
+    comptime assert(usize.implements(Hash), "usize must implement Hash");
+    comptime assert(isize.implements(Hash), "isize must implement Hash");
+
+    // 3. Primitive Hash impls via &dyn Hash (and distinctness + wrapping)
+    let b_t: bool = true;
+    let b_f: bool = false;
+    if hash_dyn(&b_t) == hash_dyn(&b_f) { return 20; }
+
+    let u8_a: u8 = 0;
+    let u8_b: u8 = 97; // 'a' -> matches FNV-1a("a")
+    if hash_dyn(&u8_a) == hash_dyn(&u8_b) { return 21; }
+    if hash_dyn(&u8_b) != 0xaf63dc4c8601ec8c { return 22; }
+
+    let u32_a: u32 = 1;
+    let u32_b: u32 = 2;
+    if hash_dyn(&u32_a) == hash_dyn(&u32_b) { return 23; }
+
+    let u64_a: u64 = 0xffffffffffffffff;
+    let u64_b: u64 = 0x0123456789abcdef;
+    if hash_dyn(&u64_a) == hash_dyn(&u64_b) { return 24; }
+
+    let i32_a: i32 = -1;
+    let i32_b: i32 = 1;
+    if hash_dyn(&i32_a) == hash_dyn(&i32_b) { return 25; }
+
+    let i64_a: i64 = -42;
+    let i64_b: i64 = 42;
+    if hash_dyn(&i64_a) == hash_dyn(&i64_b) { return 26; }
+
+    let us_a: usize = 0;
+    let us_b: usize = 1024;
+    if hash_dyn(&us_a) == hash_dyn(&us_b) { return 27; }
+
+    let is_a: isize = -100;
+    let is_b: isize = 100;
+    if hash_dyn(&is_a) == hash_dyn(&is_b) { return 28; }
+
+    // 4. Custom struct implementing Hash (direct method + bounded comptime generic)
+    let id1: UserId = UserId { raw: 0x0123456789abcdef };
+    let id2: UserId = UserId { raw: 0xffffffffffffffff };
+    if id1.hash() != hash_dyn(&u64_b) { return 30; }
+    if hash_generic_struct(UserId, &id1) != id1.hash() { return 31; }
+    if id1.hash() == id2.hash() { return 32; }
+
+    unsafe { puts("hash ok"); }
+    return 0;
+}

@@ -1,0 +1,12 @@
+// Calling `.hash()` directly on a primitive receiver (`x.hash()`) fails in ward 0.2.0
+// even though `impl Hash for i32` succeeds and works via `&dyn Hash`.
+// mode: check
+// xfail: ward 0.2.0 only resolves method calls on struct/enum receivers, not primitives (E0308)
+
+use core::hash::Hash;
+
+fn main() -> i32 {
+    let x: i32 = 42;
+    let _h: u64 = x.hash();
+    return 0;
+}

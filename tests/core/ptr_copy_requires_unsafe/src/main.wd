@@ -1,0 +1,13 @@
+// Calling core::ptr::copy_nonoverlapping outside `unsafe` must fail compilation.
+// mode: check
+// expect-fail
+// expect-stderr: E0304
+
+use core::ptr::copy_nonoverlapping;
+
+fn main() -> i32 {
+    let a: [i32; 2] = [1, 2];
+    var b: [i32; 2] = [0, 0];
+    copy_nonoverlapping(i32, a.as_ptr(), b.as_mut_ptr(), 2);
+    return b[0];
+}

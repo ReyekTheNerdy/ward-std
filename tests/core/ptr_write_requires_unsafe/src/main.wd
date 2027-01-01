@@ -1,0 +1,13 @@
+// Calling core::ptr::write outside `unsafe` must fail compilation.
+// mode: check
+// expect-fail
+// expect-stderr: E0304
+
+use core::ptr::write;
+
+fn main() -> i32 {
+    var x: i32 = 1;
+    let p: *mut i32 = &mut x as *mut i32;
+    write(i32, p, 2);
+    return x;
+}

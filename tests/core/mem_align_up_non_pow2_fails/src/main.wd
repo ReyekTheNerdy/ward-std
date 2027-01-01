@@ -1,0 +1,11 @@
+// align_up with non-power-of-two alignment must trap cleanly with non-zero exit status.
+// mode: run
+// expect-fail
+// expect-stderr: failed to execute compiled binary
+
+use core::mem::align_up;
+
+fn main() -> i32 {
+    let _x: usize = align_up(16, 3);
+    return 0;
+}

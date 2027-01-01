@@ -1,0 +1,7 @@
+[scroll]
+name = "mem_align_up_non_pow2_fails"
+version = "0.1.0"
+entry = "src/main.wd"
+
+[dependencies]
+core = { path = "../../../core" }

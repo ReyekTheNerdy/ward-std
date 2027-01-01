@@ -1,0 +1,10 @@
+// Accessing a private helper in core::ptr from a consumer scroll must fail with E0311.
+// mode: check
+// expect-fail
+// expect-stderr: E0311
+
+fn main() -> i32 {
+    let z: bool = core::ptr::is_zero_sized(i32);
+    if z { return 1; }
+    return 0;
+}

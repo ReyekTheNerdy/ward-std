@@ -1,0 +1,7 @@
+[scroll]
+name = "ptr_read_requires_unsafe"
+version = "0.1.0"
+entry = "src/main.wd"
+
+[dependencies]
+core = { path = "../../../core" }

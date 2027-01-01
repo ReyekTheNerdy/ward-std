@@ -1,0 +1,15 @@
+// Minimal reproducer: passing literal unit type `()` to a `comptime T: type` parameter
+// fails with E0504 because `()` in expression position parses as the unit value literal.
+// Workaround in caller code: `type Unit = (); size_of(Unit)` works.
+// mode: check
+// xfail: ward 0.2.0 rejects `()` as a comptime type argument (E0504)
+
+fn size_of(comptime T: type) -> usize {
+    return T.size() as usize;
+}
+
+fn main() -> i32 {
+    let s: usize = size_of(());
+    if s == 0 { return 0; }
+    return 1;
+}

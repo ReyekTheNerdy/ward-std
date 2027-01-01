@@ -1,0 +1,19 @@
+// Free-function helpers for built-in `Option<T>` (`impl Option<T>` is not supported in ward 0.2.0).
+
+pub fn is_some(comptime T: type, opt: &Option<T>) -> bool {
+    return match opt {
+        Some(_) => true,
+        None => false,
+    };
+}
+
+pub fn is_none(comptime T: type, opt: &Option<T>) -> bool {
+    return !is_some(T, opt);
+}
+
+pub fn unwrap_or(comptime T: type, opt: Option<T>, default_val: T) -> T {
+    return match opt {
+        Some(v) => v,
+        None => default_val,
+    };
+}

@@ -1,0 +1,32 @@
+// Tests core::cmp::{bytes_eq, str_eq} on empty, equal, and unequal inputs.
+// mode: run
+// expect-exit: 0
+// expect-stdout: cmp ok
+
+use core::cmp::{bytes_eq, str_eq};
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+fn main() -> i32 {
+    // Empty and equal strings
+    if !str_eq("", "") { return 1; }
+    if !str_eq("ward", "ward") { return 2; }
+    if str_eq("", "a") { return 3; }
+    if str_eq("a", "") { return 4; }
+    if str_eq("ward", "war") { return 5; }
+    if str_eq("ward", "ware") { return 6; }
+
+    // Byte slices
+    let a: [u8; 4] = [1, 2, 3, 4];
+    let b: [u8; 4] = [1, 2, 3, 4];
+    let c: [u8; 4] = [1, 2, 3, 5];
+    let d: [u8; 3] = [1, 2, 3];
+    if !bytes_eq(&a, &b) { return 7; }
+    if bytes_eq(&a, &c) { return 8; }
+    if bytes_eq(&a, &d) { return 9; }
+    if !bytes_eq(&a[0..0], &c[0..0]) { return 10; }
+    if !bytes_eq(&a[0..3], &d) { return 11; }
+
+    unsafe { puts("cmp ok"); }
+    return 0;
+}

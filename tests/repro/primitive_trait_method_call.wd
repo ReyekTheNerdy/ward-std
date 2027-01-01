@@ -1,0 +1,22 @@
+// Minimal reproducer: `impl Trait for <primitive>` is accepted by sema and works via
+// `&dyn Trait`, but direct method call `x.hash()` fails with E0308 ("no method 'hash'
+// found for type 'i32'") because sema method lookup restricts receivers to struct/enum.
+// mode: check
+// xfail: ward 0.2.0 rejects direct trait method calls on primitive receivers (E0308)
+
+pub trait Hash {
+    fn hash(self: &Self) -> u64;
+}
+
+impl Hash for i32 {
+    fn hash(self: &Self) -> u64 {
+        return *self as u64;
+    }
+}
+
+fn main() -> i32 {
+    let x: i32 = 7;
+    let h: u64 = x.hash();
+    if h == 7 { return 0; }
+    return 1;
+}

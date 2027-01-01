@@ -1,0 +1,7 @@
+[scroll]
+name = "alloc"
+version = "0.1.0"
+entry = "src/lib.wd"
+
+[dependencies]
+core = { path = "../core" }

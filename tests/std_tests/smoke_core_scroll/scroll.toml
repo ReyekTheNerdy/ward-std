@@ -1,0 +1,7 @@
+[scroll]
+name = "smoke_core_scroll"
+version = "0.1.0"
+entry = "src/main.wd"
+
+[dependencies]
+core = { path = "../../../core" }

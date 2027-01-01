@@ -1,0 +1,6 @@
+// Ward `alloc` scroll — depends on `core`.
+use core::core_smoke_value;
+
+pub fn alloc_smoke_value() -> i32 {
+    return core_smoke_value();
+}

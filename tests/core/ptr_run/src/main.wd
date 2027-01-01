@@ -1,0 +1,79 @@
+// Tests core::ptr::{read, write, copy_nonoverlapping} including count == 0 and ZSTs.
+// mode: run
+// expect-exit: 0
+// expect-stdout: ptr ok
+
+use core::ptr::{read, write, copy_nonoverlapping};
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+type Unit = ();
+
+struct Empty {}
+
+struct Pair {
+    a: i32,
+    b: u64,
+}
+
+fn main() -> i32 {
+    // 1. Scalar read/write
+    var x: i32 = 123;
+    let xp: *mut i32 = &mut x as *mut i32;
+    let got_x: i32 = unsafe { read(i32, xp as *const i32) };
+    if got_x != 123 {
+        return 1;
+    }
+    unsafe { write(i32, xp, 456); }
+    if x != 456 {
+        return 2;
+    }
+
+    // 2. Struct copy_nonoverlapping (also verify qualified path core::ptr::...)
+    let src_pairs: [Pair; 3] = [
+        Pair { a: 1, b: 10 },
+        Pair { a: 2, b: 20 },
+        Pair { a: 3, b: 30 },
+    ];
+    var dst_pairs: [Pair; 3] = [
+        Pair { a: 0, b: 0 },
+        Pair { a: 0, b: 0 },
+        Pair { a: 0, b: 0 },
+    ];
+    unsafe {
+        core::ptr::copy_nonoverlapping(Pair, src_pairs.as_ptr(), dst_pairs.as_mut_ptr(), 3);
+    }
+    if dst_pairs[0].a != 1 || dst_pairs[0].b != 10
+        || dst_pairs[1].a != 2 || dst_pairs[1].b != 20
+        || dst_pairs[2].a != 3 || dst_pairs[2].b != 30
+    {
+        return 3;
+    }
+
+    // 3. count == 0 must be a safe no-op without dereferencing dangling pointers
+    let dangling_src: *const i32 = (4 as usize) as *const i32;
+    let dangling_dst: *mut i32 = (8 as usize) as *mut i32;
+    unsafe {
+        copy_nonoverlapping(i32, dangling_src, dangling_dst, 0);
+    }
+
+    // 4. Zero-sized types (Empty struct and Unit alias) must not dereference pointers
+    let zst_src: *const Empty = (1 as usize) as *const Empty;
+    let zst_dst: *mut Empty = (1 as usize) as *mut Empty;
+    unsafe {
+        let e: Empty = read(Empty, zst_src);
+        write(Empty, zst_dst, e);
+        copy_nonoverlapping(Empty, zst_src, zst_dst, 5);
+    }
+
+    let unit_src: *const () = (1 as usize) as *const ();
+    let unit_dst: *mut () = (1 as usize) as *mut ();
+    unsafe {
+        let u: () = read(Unit, unit_src);
+        write(Unit, unit_dst, u);
+        copy_nonoverlapping(Unit, unit_src, unit_dst, 4);
+    }
+
+    unsafe { puts("ptr ok"); }
+    return 0;
+}

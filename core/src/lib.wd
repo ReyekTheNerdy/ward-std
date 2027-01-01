@@ -1,0 +1,12 @@
+// Ward `core` scroll — zero dependencies.
+
+pub mod ptr;
+pub mod mem;
+pub mod cmp;
+pub mod hash;
+pub mod option;
+pub mod result;
+
+pub fn core_smoke_value() -> i32 {
+    return 42;
+}

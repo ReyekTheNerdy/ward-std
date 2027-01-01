@@ -1,0 +1,17 @@
+// Scroll-directory smoke test importing a stub function from `core`.
+// mode: run
+// expect-exit: 0
+// expect-stdout: core scroll ok
+
+use core::core_smoke_value;
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+fn main() -> i32 {
+    let v: i32 = core_smoke_value();
+    if v == 42 {
+        unsafe { puts("core scroll ok"); }
+        return 0;
+    }
+    return 1;
+}

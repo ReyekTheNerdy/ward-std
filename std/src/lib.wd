@@ -1,0 +1,7 @@
+// Ward `std` scroll — depends on `core` and `alloc`.
+use core::core_smoke_value;
+use alloc::alloc_smoke_value;
+
+pub fn std_smoke_value() -> i32 {
+    return core_smoke_value() + alloc_smoke_value();
+}

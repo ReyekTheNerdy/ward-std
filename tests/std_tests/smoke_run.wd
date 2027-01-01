@@ -1,0 +1,11 @@
+// Standalone passing smoke test.
+// mode: run
+// expect-exit: 0
+// expect-stdout: ward-std smoke ok
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+fn main() -> i32 {
+    unsafe { puts("ward-std smoke ok"); }
+    return 0;
+}

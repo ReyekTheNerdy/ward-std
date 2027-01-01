@@ -1,0 +1,133 @@
+// Tests core::mem::{size_of, align_of, align_up, checked_align_up, replace, swap}
+// including ZSTs, edge alignments, overflow checks, and exact drop counts.
+// mode: run
+// expect-exit: 0
+// expect-stdout: mem ok
+
+use core::mem::{size_of, align_of, align_up, checked_align_up, replace, swap};
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+type Unit = ();
+
+struct Empty {}
+
+struct Padded {
+    a: u8,
+    b: u64,
+}
+
+static mut DROP_COUNT: i32 = 0;
+static mut DROP_SUM: i32 = 0;
+
+struct Resource {
+    id: i32,
+}
+
+impl Resource {
+    fn drop(self: &mut Self) {
+        unsafe {
+            DROP_COUNT = DROP_COUNT + 1;
+            DROP_SUM = DROP_SUM + self.id;
+        }
+    }
+}
+
+fn main() -> i32 {
+    // 1. size_of and align_of
+    if size_of(u8) != 1 || align_of(u8) != 1 { return 1; }
+    if size_of(u32) != 4 || align_of(u32) != 4 { return 2; }
+    if size_of(u64) != 8 || align_of(u64) != 8 { return 3; }
+    if size_of(Empty) != 0 || align_of(Empty) != 1 { return 4; }
+    if size_of(Unit) != 0 || align_of(Unit) != 1 { return 5; }
+    if size_of(Padded) != 16 || align_of(Padded) != 8 { return 6; }
+
+    // 2. align_up normal & edge cases
+    let usize_max: usize = ~(0 as usize);
+    if align_up(0, 1) != 0 { return 10; }
+    if align_up(7, 1) != 7 { return 11; }
+    if align_up(usize_max, 1) != usize_max { return 12; }
+    if align_up(0, 8) != 0 { return 13; }
+    if align_up(8, 8) != 8 { return 14; }
+    if align_up(1, 8) != 8 { return 15; }
+    if align_up(13, 8) != 16 { return 16; }
+    if align_up(16, 16) != 16 { return 17; }
+    if align_up(17, 16) != 32 { return 18; }
+
+    // 3. checked_align_up invalid & overflow cases
+    if checked_align_up(16, 0) != None { return 20; }
+    if checked_align_up(16, 3) != None { return 21; }
+    if checked_align_up(16, 6) != None { return 22; }
+    if checked_align_up(usize_max, 8) != None { return 23; }
+    if checked_align_up(usize_max - 2, 8) != None { return 24; }
+    match checked_align_up(9, 8) {
+        Some(v) => {
+            if v != 16 { return 25; }
+        }
+        None => { return 26; }
+    }
+    match checked_align_up(usize_max, 1) {
+        Some(v) => {
+            if v != usize_max { return 27; }
+        }
+        None => { return 28; }
+    }
+
+    // 4. replace & swap on scalars and ZST
+    var n: i32 = 10;
+    let old_n: i32 = replace(i32, &mut n, 20);
+    if old_n != 10 || n != 20 { return 30; }
+
+    var p: i32 = 100;
+    var q: i32 = 200;
+    swap(i32, &mut p, &mut q);
+    if p != 200 || q != 100 { return 31; }
+
+    var z1: Empty = Empty {};
+    var z2: Empty = Empty {};
+    let _zold: Empty = replace(Empty, &mut z1, Empty {});
+    swap(Empty, &mut z1, &mut z2);
+
+    // 5. replace exact drop count (zero mid-drops, zero double-drops, zero leaked drops)
+    {
+        var slot: Resource = Resource { id: 10 };
+        {
+            let old: Resource = replace(Resource, &mut slot, Resource { id: 20 });
+            let c0: i32 = unsafe { DROP_COUNT };
+            if c0 != 0 || old.id != 10 || slot.id != 20 {
+                return 40;
+            }
+        }
+        // `old` (id=10) dropped once; `slot` (id=20) still alive
+        let c1: i32 = unsafe { DROP_COUNT };
+        let s1: i32 = unsafe { DROP_SUM };
+        if c1 != 1 || s1 != 10 {
+            return 41;
+        }
+    }
+    // `slot` (id=20) now dropped once too -> total 2 drops, sum 30
+    let c2: i32 = unsafe { DROP_COUNT };
+    let s2: i32 = unsafe { DROP_SUM };
+    if c2 != 2 || s2 != 30 {
+        return 42;
+    }
+
+    // 6. swap exact drop count (zero drops during swap, 2 drops at scope exit)
+    {
+        var r1: Resource = Resource { id: 100 };
+        var r2: Resource = Resource { id: 200 };
+        swap(Resource, &mut r1, &mut r2);
+        let c_mid: i32 = unsafe { DROP_COUNT };
+        if c_mid != 2 || r1.id != 200 || r2.id != 100 {
+            return 50;
+        }
+    }
+    let c_end: i32 = unsafe { DROP_COUNT };
+    let s_end: i32 = unsafe { DROP_SUM };
+    if c_end != 4 || s_end != 330 {
+        return 51;
+    }
+
+    unsafe { puts("mem ok"); }
+    return 0;
+}

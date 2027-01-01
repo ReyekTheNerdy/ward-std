@@ -1,0 +1,7 @@
+[scroll]
+name = "hash_prim_direct_method_xfail"
+version = "0.1.0"
+entry = "src/main.wd"
+
+[dependencies]
+core = { path = "../../../core" }

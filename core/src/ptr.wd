@@ -1,0 +1,50 @@
+// Raw pointer primitives for `core::ptr` (zero dependencies).
+
+fn is_zero_sized(comptime T: type) -> bool {
+    return (T.size() as usize) == 0;
+}
+
+// Reads a value of type `T` from `src` without moving or dropping the source slot.
+// Safety: When `T.size() > 0`, `src` must be valid for reads, properly aligned for `T`,
+// and point to a properly initialized value of type `T`.
+pub unsafe fn read(comptime T: type, src: *const T) -> T {
+    // Invariant: For ZSTs, Ward's `src.read()` produces a zero-sized value without
+    // dereferencing `src`; for non-ZSTs, caller guarantees `src` is valid and aligned.
+    unsafe {
+        return src.read();
+    }
+}
+
+// Overwrites `dst` with `val` without reading or dropping the old value at `dst`.
+// Safety: When `T.size() > 0`, `dst` must be valid for writes and properly aligned for `T`.
+pub unsafe fn write(comptime T: type, dst: *mut T, val: T) {
+    // Invariant: For ZSTs, Ward's `dst.write(val)` is a no-op without dereferencing `dst`;
+    // for non-ZSTs, caller guarantees `dst` is valid and aligned for writes.
+    unsafe {
+        dst.write(val);
+    }
+}
+
+// Copies `count` elements of type `T` from `src` to `dst`.
+// Safety: The `[src, src + count)` and `[dst, dst + count)` ranges must not overlap.
+// When `count > 0` and `T.size() > 0`, both ranges must be valid and aligned for `T`.
+pub unsafe fn copy_nonoverlapping(
+    comptime T: type,
+    src: *const T,
+    dst: *mut T,
+    count: usize,
+) {
+    if count == 0 || is_zero_sized(T) {
+        return;
+    }
+    var i: usize = 0;
+    while i < count {
+        // Invariant: `i < count` and `T.size() > 0`; caller guarantees non-overlapping,
+        // valid, aligned `src` and `dst` ranges of length `count`.
+        unsafe {
+            let val: T = src.add(i).read();
+            dst.add(i).write(val);
+        }
+        i = i + 1;
+    }
+}

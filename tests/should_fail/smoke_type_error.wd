@@ -1,0 +1,10 @@
+// Negative smoke test verifying type-check failure diagnostics.
+// mode: check
+// expect-fail
+// expect-stderr: E0304
+// expect-stderr: type mismatch
+
+fn main() -> i32 {
+    let x: i32 = true;
+    return x;
+}

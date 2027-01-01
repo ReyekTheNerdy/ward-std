@@ -1,0 +1,48 @@
+// Tests core::option and core::result free-function helpers (including droppable payloads).
+// mode: run
+// expect-exit: 0
+// expect-stdout: option_result ok
+
+use core::option::{is_some, is_none};
+use core::result::{is_ok, is_err};
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+static mut DROPS: i32 = 0;
+
+struct Token {
+    id: i32,
+}
+
+impl Token {
+    fn drop(self: &mut Self) {
+        unsafe { DROPS = DROPS + 1; }
+    }
+}
+
+fn main() -> i32 {
+    let s: Option<i32> = Some(10);
+    let n: Option<i32> = None;
+    if !is_some(i32, &s) || is_none(i32, &s) { return 1; }
+    if is_some(i32, &n) || !is_none(i32, &n) { return 2; }
+    if core::option::unwrap_or(i32, s, 99) != 10 { return 3; }
+    if core::option::unwrap_or(i32, n, 99) != 99 { return 4; }
+
+    let ok: Result<i32, u8> = Ok(25);
+    let err: Result<i32, u8> = Err(7);
+    if !is_ok(i32, u8, &ok) || is_err(i32, u8, &ok) { return 5; }
+    if is_ok(i32, u8, &err) || !is_err(i32, u8, &err) { return 6; }
+    if core::result::unwrap_or(i32, u8, ok, 88) != 25 { return 7; }
+    if core::result::unwrap_or(i32, u8, err, 88) != 88 { return 8; }
+
+    // Droppable payload check: default is dropped when Some is unwrapped, returned value dropped at scope end
+    {
+        let opt_tok: Option<Token> = Some(Token { id: 1 });
+        let chosen: Token = core::option::unwrap_or(Token, opt_tok, Token { id: 2 });
+        if chosen.id != 1 { return 9; }
+    }
+    if unsafe { DROPS } != 2 { return 10; }
+
+    unsafe { puts("option_result ok"); }
+    return 0;
+}

@@ -1,0 +1,70 @@
+// Memory layout, alignment, and ownership-transfer primitives for `core::mem` (zero dependencies).
+
+use scroll::ptr::{read, write};
+
+fn trap_invalid_align() -> usize {
+    // Trigger Ward's built-in bounds-check abort cleanly without importing libc.
+    let sentinel: [u8; 1] = [0];
+    let out_of_bounds: usize = 1;
+    let _ignored: u8 = sentinel[out_of_bounds];
+    return 0;
+}
+
+pub fn size_of(comptime T: type) -> usize {
+    return T.size() as usize;
+}
+
+pub fn align_of(comptime T: type) -> usize {
+    return T.align() as usize;
+}
+
+// Rounds `addr` up to the next multiple of power-of-two `align`.
+// Returns `None` if `align == 0`, `align` is not a power of two, or rounding would overflow `usize`.
+pub fn checked_align_up(addr: usize, align: usize) -> Option<usize> {
+    if align == 0 || (align & (align - 1)) != 0 {
+        return None;
+    }
+    let mask: usize = align - 1;
+    let max_usize: usize = ~(0 as usize);
+    if addr > max_usize - mask {
+        return None;
+    }
+    return Some((addr + mask) & ~mask);
+}
+
+// Rounds `addr` up to the next multiple of power-of-two `align`, trapping if
+// `align == 0`, `align` is not a power of two, or rounding overflows `usize`.
+pub fn align_up(addr: usize, align: usize) -> usize {
+    return match checked_align_up(addr, align) {
+        Some(aligned) => aligned,
+        None => trap_invalid_align(),
+    };
+}
+
+// Replaces the value at `dest` with `src`, returning the previous value without
+// dropping the overwritten slot or double-dropping on return.
+pub fn replace(comptime T: type, dest: &mut T, src: T) -> T {
+    let ptr_mut: *mut T = dest as *mut T;
+    // Invariant: `dest` is a valid, aligned, exclusively-borrowed `&mut T`.
+    // `ptr::read` moves the old value out, and `ptr::write` immediately writes
+    // `src` into `*dest` without dropping the overwritten slot.
+    unsafe {
+        let old: T = read(T, ptr_mut as *const T);
+        write(T, ptr_mut, src);
+        return old;
+    }
+}
+
+// Swaps the values stored at `a` and `b` using `replace`.
+pub fn swap(comptime T: type, a: &mut T, b: &mut T) {
+    let pa: *mut T = a as *mut T;
+    // Invariant: Ward's lexical borrow checker guarantees `a` and `b` are valid,
+    // aligned, non-aliasing `&mut T` references. `ptr::read` moves `*a` into
+    // `tmp`, `replace` swaps `tmp` into `*b` and returns old `*b`, and
+    // `ptr::write` re-initializes `*a` with old `*b` without dropping slots.
+    unsafe {
+        let tmp: T = read(T, pa as *const T);
+        let old_b: T = replace(T, b, tmp);
+        write(T, pa, old_b);
+    }
+}

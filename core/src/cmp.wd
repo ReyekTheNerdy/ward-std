@@ -1,0 +1,32 @@
+// Comparison helpers for `core::cmp` (zero dependencies).
+//
+// Note on `pub trait Eq`:
+// `pub trait Eq { fn eq(self: &Self, other: &Self) -> bool; }` and primitive/`&str`
+// `impl Eq` blocks are currently blocked by upstream `ward 0.2.0` compiler gaps:
+//   - Non-receiver `Self` in trait method signatures fails with E0302
+//     (see `tests/repro/trait_self_non_receiver.wd`).
+//   - Method dispatch on primitive receivers fails with E0308
+//     (see `tests/repro/primitive_trait_method_call.wd`).
+//   - `impl Trait for &str` fails to parse with E0201
+//     (see `tests/repro/impl_trait_for_ref_str.wd`).
+// Until those are resolved upstream, `Eq` is NOT distorted with a workaround API.
+
+// Compares two byte slices for byte-by-byte equality.
+pub fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    var i: usize = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Compares two UTF-8 string slices for equality.
+pub fn str_eq(a: &str, b: &str) -> bool {
+    return bytes_eq(a, b);
+}

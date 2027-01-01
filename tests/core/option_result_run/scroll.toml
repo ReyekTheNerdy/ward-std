@@ -1,0 +1,7 @@
+[scroll]
+name = "option_result_run"
+version = "0.1.0"
+entry = "src/main.wd"
+
+[dependencies]
+core = { path = "../../../core" }
