@@ -1,0 +1,13 @@
+// Borrow-checker negative test: cannot mutate `String` while holding `&str` from `as_str()`.
+// mode: check
+// expect-fail
+// expect-stderr: cannot borrow
+
+use alloc::string::String;
+
+fn main() -> i32 {
+    var s: String = String::from_str("hi");
+    let view: &str = s.as_str();
+    s.push_str(" there");
+    return view.len() as i32;
+}

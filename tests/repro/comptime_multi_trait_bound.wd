@@ -1,0 +1,52 @@
+// Minimal reproducer: multi-trait bounds (`comptime K: Hash + Eq`) are not yet
+// supported by the `ward 0.2.0` parser (`error[E0201]: expected ')', found '+'`).
+// mode: run
+// expect-exit: 0
+// expect-stdout: multi-trait ok
+// xfail: ward 0.2.0 parser does not yet support multi-trait bounds (comptime K: Hash + Eq)
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+trait Hash {
+    fn hash(self: &Self) -> u64;
+}
+
+trait Eq {
+    fn eq(self: &Self, other: &Self) -> bool;
+}
+
+impl Hash for i32 {
+    fn hash(self: &Self) -> u64 {
+        return *self as u64;
+    }
+}
+
+impl Eq for i32 {
+    fn eq(self: &Self, other: &Self) -> bool {
+        return *self == *other;
+    }
+}
+
+fn Pair(comptime K: Hash + Eq) -> type {
+    return struct {
+        key: K,
+
+        pub fn matches(self: &Self, other: &K) -> bool {
+            return self.key.hash() == other.hash() && self.key.eq(other);
+        }
+    };
+}
+
+type IntPair = Pair(i32);
+
+fn main() -> i32 {
+    let p: IntPair = IntPair { key: 42 };
+    let q: i32 = 42;
+    if !p.matches(&q) {
+        return 1;
+    }
+    unsafe {
+        puts("multi-trait ok");
+    }
+    return 0;
+}

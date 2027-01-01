@@ -22,7 +22,13 @@ from typing import Callable, Mapping, Sequence
 DEFAULT_TIMEOUT_S = 30.0
 VALID_MODES = ("run", "build", "check", "emit-c")
 SANITIZER_FLAGS = ("-fsanitize=address,undefined", "-fno-omit-frame-pointer")
-DEFAULT_SUITES = ("tests/core", "tests/std_tests", "tests/should_fail", "tests/repro")
+DEFAULT_SUITES = (
+    "tests/core",
+    "tests/alloc",
+    "tests/std_tests",
+    "tests/should_fail",
+    "tests/repro",
+)
 SKIP_DIR_NAMES = {".git", ".ward", "__pycache__"}
 
 

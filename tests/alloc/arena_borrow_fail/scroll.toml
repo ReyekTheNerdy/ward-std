@@ -1,0 +1,7 @@
+[scroll]
+name = "arena_borrow_fail"
+version = "0.1.0"
+entry = "src/main.wd"
+
+[dependencies]
+alloc = { path = "../../../alloc" }

@@ -1,0 +1,14 @@
+// Borrow-checker negative test: holding `&mut T` from `arena.alloc` prevents
+// mutably borrowing `arena` again until the reference ends.
+// mode: check
+// expect-fail
+// expect-stderr: cannot borrow
+
+use alloc::arena::Arena;
+
+fn main() -> i32 {
+    var arena: Arena = Arena::new();
+    let a: &mut i32 = arena.alloc(i32, 1);
+    let b: &mut i32 = arena.alloc(i32, 2);
+    return *a + *b;
+}

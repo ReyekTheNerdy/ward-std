@@ -1,0 +1,16 @@
+// Borrow-checker negative test: cannot push to `Vec` while holding `&[T]` from `as_slice()`.
+// mode: check
+// expect-fail
+// expect-stderr: cannot borrow
+
+use alloc::vec::Vec;
+
+type IntVec = Vec(i32);
+
+fn main() -> i32 {
+    var v: IntVec = IntVec::new();
+    v.push(10);
+    let s: &[i32] = v.as_slice();
+    v.push(20);
+    return s[0];
+}

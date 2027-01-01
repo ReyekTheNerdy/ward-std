@@ -1,5 +1,13 @@
-// Ward `alloc` scroll — depends on `core`.
+// Ward `alloc` scroll — depends on `core` + `libc` allocator bindings inside `unsafe`.
+
 use core::core_smoke_value;
+
+mod raw;
+
+pub mod arena;
+pub mod vec;
+pub mod string;
+pub mod hashmap;
 
 pub fn alloc_smoke_value() -> i32 {
     return core_smoke_value();

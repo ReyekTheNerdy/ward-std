@@ -1,0 +1,215 @@
+// Chunked bump allocator (`Arena`) for `alloc::arena`.
+// Allocations are served from a linked list of chunks (default 64 KB) so
+// previously allocated addresses never move or invalidate as the arena grows.
+
+use core::mem::{align_of, checked_align_up, size_of};
+use core::ptr::{copy_nonoverlapping, write};
+use scroll::raw::{
+    alloc_bytes,
+    checked_add_usize,
+    checked_mul_usize,
+    dangling_mut,
+    dealloc_bytes,
+    oom_abort,
+};
+
+const DEFAULT_CHUNK_SIZE: usize = 65536;
+
+struct Chunk {
+    prev: *mut Chunk,
+    cap: usize,
+    used: usize,
+}
+
+fn null_chunk() -> *mut Chunk {
+    return (0 as usize) as *mut Chunk;
+}
+
+fn checked_add_or_abort(a: usize, b: usize) -> usize {
+    return match checked_add_usize(a, b) {
+        Some(v) => v,
+        None => {
+            oom_abort();
+            0
+        }
+    };
+}
+
+fn checked_mul_or_abort(a: usize, b: usize) -> usize {
+    return match checked_mul_usize(a, b) {
+        Some(v) => v,
+        None => {
+            oom_abort();
+            0
+        }
+    };
+}
+
+fn alloc_chunk(payload_cap: usize, prev: *mut Chunk) -> *mut Chunk {
+    let header_size: usize = size_of(Chunk);
+    let total_bytes: usize = checked_add_or_abort(header_size, payload_cap);
+    // Invariant: `total_bytes >= size_of(Chunk) > 0`; `alloc_bytes` returns a
+    // non-null, C-aligned buffer of at least `total_bytes` bytes (or aborts on OOM).
+    unsafe {
+        let raw: *mut u8 = alloc_bytes(total_bytes);
+        let chunk: *mut Chunk = raw as *mut Chunk;
+        chunk.write(Chunk {
+            prev: prev,
+            cap: payload_cap,
+            used: 0,
+        });
+        return chunk;
+    }
+}
+
+fn try_bump_in_chunk(chunk: *mut Chunk, size: usize, align: usize) -> Option<*mut u8> {
+    let header_size: usize = size_of(Chunk);
+    // Invariant: `chunk` is a valid, initialized `Chunk` header followed by `(*chunk).cap`
+    // contiguous payload bytes.
+    unsafe {
+        let base_ptr: *mut u8 = (chunk as *mut u8).add(header_size);
+        let base_addr: usize = base_ptr as usize;
+        let used: usize = (*chunk).used;
+        let cap: usize = (*chunk).cap;
+        let cur_addr: usize = base_addr + used;
+        let limit_addr: usize = base_addr + cap;
+
+        let aligned_addr: usize = match checked_align_up(cur_addr, align) {
+            Some(a) => a,
+            None => {
+                return None;
+            }
+        };
+        let end_addr: usize = match checked_add_usize(aligned_addr, size) {
+            Some(e) => e,
+            None => {
+                return None;
+            }
+        };
+        if end_addr > limit_addr {
+            return None;
+        }
+        (*chunk).used = end_addr - base_addr;
+        return Some(aligned_addr as *mut u8);
+    }
+}
+
+pub struct Arena {
+    head: *mut Chunk,
+}
+
+impl Arena {
+    pub fn new() -> Arena {
+        return Arena { head: null_chunk() };
+    }
+
+    fn alloc_raw(self: &mut Arena, size: usize, align: usize) -> *mut u8 {
+        if (self.head as usize) != 0 {
+            match try_bump_in_chunk(self.head, size, align) {
+                Some(p) => {
+                    return p;
+                }
+                None => {}
+            }
+        }
+
+        let align_pad: usize = align - 1;
+        let min_cap: usize = checked_add_or_abort(size, align_pad);
+        let is_oversized: bool = min_cap > DEFAULT_CHUNK_SIZE;
+
+        var target: *mut Chunk = null_chunk();
+        if is_oversized && (self.head as usize) != 0 {
+            // Splice dedicated oversized chunk behind `self.head` so remaining
+            // capacity in the active chunk stays available for small allocations.
+            // Invariant: `self.head` is non-null and points to a live `Chunk`.
+            unsafe {
+                let old_prev: *mut Chunk = (*self.head).prev;
+                target = alloc_chunk(min_cap, old_prev);
+                (*self.head).prev = target;
+            }
+        } else {
+            var payload_cap: usize = DEFAULT_CHUNK_SIZE;
+            if is_oversized {
+                payload_cap = min_cap;
+            }
+            target = alloc_chunk(payload_cap, self.head);
+            self.head = target;
+        }
+
+        return match try_bump_in_chunk(target, size, align) {
+            Some(p) => p,
+            None => {
+                oom_abort();
+                (1 as usize) as *mut u8
+            }
+        };
+    }
+
+    // Allocates `val` inside the arena, returning a mutable reference tied to `&'a mut Arena`.
+    // Does not call `malloc(0)` for zero-sized types (`T.size() == 0`).
+    pub fn alloc<'a>(self: &'a mut Arena, comptime T: type, val: T) -> &'a mut T {
+        comptime if (T.size() as usize) == 0 {
+            let dst: *mut T = dangling_mut(T);
+            // Invariant: `T` is zero-sized; `dangling_mut(T)` points to valid static
+            // ZST storage, and `write` moves `val` without dropping or heap-allocating.
+            let r: &'a mut T = unsafe {
+                write(T, dst, val);
+                dst as &'a mut T
+            };
+            return r;
+        } else {
+            let raw: *mut u8 = self.alloc_raw(size_of(T), align_of(T));
+            let dst: *mut T = raw as *mut T;
+            // Invariant: `raw` is freshly bump-allocated for `size_of(T)` bytes with
+            // alignment `align_of(T)` and lives until `self` is dropped.
+            let r: &'a mut T = unsafe {
+                write(T, dst, val);
+                dst as &'a mut T
+            };
+            return r;
+        }
+    }
+
+    // Copies `src` into arena memory and returns a shared slice tied to `&'a mut Arena`.
+    // Handles empty slices and ZSTs without allocating heap memory.
+    pub fn alloc_slice<'a>(self: &'a mut Arena, comptime T: type, src: &[T]) -> &'a [T] {
+        let count: usize = src.len();
+        if count == 0 || (T.size() as usize) == 0 {
+            let p: *const T = dangling_mut(T) as *const T;
+            // Invariant: Either `count == 0` (slice is empty and never dereferenced) or
+            // `T` is zero-sized (`dangling_mut(T)` points to valid static ZST storage).
+            unsafe {
+                return p.as_slice(count);
+            }
+        }
+        let byte_len: usize = checked_mul_or_abort(count, size_of(T));
+        let raw: *mut u8 = self.alloc_raw(byte_len, align_of(T));
+        let dst: *mut T = raw as *mut T;
+        // Invariant: `dst` is a freshly allocated, aligned buffer of `count` elements of `T`
+        // that cannot overlap `src`, and remains live until `self` is dropped.
+        unsafe {
+            copy_nonoverlapping(T, src.as_ptr(), dst, count);
+            return (dst as *const T).as_slice(count);
+        }
+    }
+
+    // Copies UTF-8 string slice `s` into arena memory.
+    pub fn alloc_str<'a>(self: &'a mut Arena, s: &str) -> &'a str {
+        return self.alloc_slice(u8, s);
+    }
+
+    // Frees all chunks owned by the arena. Idempotent if called more than once.
+    pub fn drop(self: &mut Arena) {
+        var cur: *mut Chunk = self.head;
+        self.head = null_chunk();
+        while (cur as usize) != 0 {
+            // Invariant: Every non-null node in the linked list was allocated via `alloc_chunk`
+            // and is freed exactly once; we read `prev` before freeing `cur`.
+            unsafe {
+                let prev: *mut Chunk = (*cur).prev;
+                dealloc_bytes(cur as *mut u8);
+                cur = prev;
+            }
+        }
+    }
+}

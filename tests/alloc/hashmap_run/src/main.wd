@@ -1,0 +1,336 @@
+// Tests alloc::hashmap::HashMap(K, V): empty map, insert/get/get_mut/contains,
+// overwrite returning old Some(V), forced collision + remove tombstone lookup continuity,
+// rehashing across multiple growth cycles (250+ entries), ZST values, and
+// HashMap(String, Resource) exact drop counts under ASan + UBSan.
+// mode: run
+// expect-exit: 0
+// expect-stdout: hashmap ok
+
+use core::cmp::Eq;
+use core::hash::Hash;
+use alloc::string::String;
+use alloc::hashmap::HashMap;
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+// Key whose hash always collides to exercise linear probing and tombstones deterministically.
+struct CollidingKey {
+    id: i32,
+}
+
+impl Hash for CollidingKey {
+    fn hash(self: &Self) -> u64 {
+        return 0x12345678;
+    }
+}
+
+impl Eq for CollidingKey {
+    fn eq(self: &Self, other: &Self) -> bool {
+        return self.id == other.id;
+    }
+}
+
+static mut DROP_COUNT: i32 = 0;
+static mut DROP_SUM: i32 = 0;
+
+struct Resource {
+    id: i32,
+}
+
+impl Resource {
+    fn drop(self: &mut Self) {
+        unsafe {
+            DROP_COUNT = DROP_COUNT + 1;
+            DROP_SUM = DROP_SUM + self.id;
+        }
+    }
+}
+
+type IntMap = HashMap(i32, i32);
+type CollideMap = HashMap(CollidingKey, i32);
+type StrResMap = HashMap(String, Resource);
+type IntSet = HashMap(i32, ());
+
+fn make_key(prefix: &str, n: i32) -> String {
+    var s: String = String::from_str(prefix);
+    s.push_i64(n as i64);
+    return s;
+}
+
+fn main() -> i32 {
+    // 1. Empty map (zero allocation)
+    {
+        var m: IntMap = IntMap::new();
+        let k0: i32 = 0;
+        if m.len() != 0 || !m.is_empty() { return 1; }
+        if m.contains(&k0) { return 2; }
+        match m.get(&k0) {
+            Some(_) => { return 3; }
+            None => {}
+        }
+        match m.get_mut(&k0) {
+            Some(_) => { return 4; }
+            None => {}
+        }
+        match m.remove(&k0) {
+            Some(_) => { return 5; }
+            None => {}
+        }
+    }
+
+    // 2. Basic insert, get, get_mut, contains, overwrite returning old Some(V)
+    {
+        var m: IntMap = IntMap::new();
+        match m.insert(10, 100) {
+            Some(_) => { return 10; }
+            None => {}
+        }
+        match m.insert(20, 200) {
+            Some(_) => { return 11; }
+            None => {}
+        }
+        if m.len() != 2 || m.is_empty() { return 12; }
+
+        let k10: i32 = 10;
+        let k20: i32 = 20;
+        let k99: i32 = 99;
+        if !m.contains(&k10) || !m.contains(&k20) || m.contains(&k99) { return 13; }
+
+        match m.get(&k10) {
+            Some(v) => { if *v != 100 { return 14; } }
+            None => { return 14; }
+        }
+        match m.get_mut(&k20) {
+            Some(v) => { *v = 222; }
+            None => { return 15; }
+        }
+        match m.get(&k20) {
+            Some(v) => { if *v != 222 { return 16; } }
+            None => { return 16; }
+        }
+
+        // Overwrite existing key returns old value and keeps len unchanged
+        match m.insert(10, 111) {
+            Some(old) => { if old != 100 { return 17; } }
+            None => { return 17; }
+        }
+        if m.len() != 2 { return 18; }
+        match m.get(&k10) {
+            Some(v) => { if *v != 111 { return 19; } }
+            None => { return 19; }
+        }
+    }
+
+    // 3. Forced hash collisions + remove tombstone lookup continuity + tombstone reuse
+    {
+        var cm: CollideMap = CollideMap::new();
+        let _i1: Option<i32> = cm.insert(CollidingKey { id: 1 }, 10);
+        let _i2: Option<i32> = cm.insert(CollidingKey { id: 2 }, 20);
+        let _i3: Option<i32> = cm.insert(CollidingKey { id: 3 }, 30);
+        let _i4: Option<i32> = cm.insert(CollidingKey { id: 4 }, 40);
+        if cm.len() != 4 { return 20; }
+
+        let c1: CollidingKey = CollidingKey { id: 1 };
+        let c2: CollidingKey = CollidingKey { id: 2 };
+        let c3: CollidingKey = CollidingKey { id: 3 };
+        let c4: CollidingKey = CollidingKey { id: 4 };
+        let c5: CollidingKey = CollidingKey { id: 5 };
+
+        // Remove the first two colliding entries (turning head of chain into tombstones)
+        match cm.remove(&c1) {
+            Some(v) => { if v != 10 { return 21; } }
+            None => { return 21; }
+        }
+        match cm.remove(&c2) {
+            Some(v) => { if v != 20 { return 22; } }
+            None => { return 22; }
+        }
+        if cm.len() != 2 || cm.contains(&c1) || cm.contains(&c2) { return 23; }
+
+        // Subsequent entries behind tombstones must still be found
+        match cm.get(&c3) {
+            Some(v) => { if *v != 30 { return 24; } }
+            None => { return 24; }
+        }
+        match cm.get(&c4) {
+            Some(v) => { if *v != 40 { return 25; } }
+            None => { return 25; }
+        }
+
+        // Overwriting c4 after tombstones must NOT create a duplicate in tombstone slot
+        match cm.insert(CollidingKey { id: 4 }, 44) {
+            Some(old) => { if old != 40 { return 26; } }
+            None => { return 26; }
+        }
+        if cm.len() != 2 { return 27; }
+        match cm.get(&c4) {
+            Some(v) => { if *v != 44 { return 28; } }
+            None => { return 28; }
+        }
+
+        // Inserting new colliding key reuses tombstone cleanly without breaking chain
+        match cm.insert(CollidingKey { id: 5 }, 50) {
+            Some(_) => { return 29; }
+            None => {}
+        }
+        if cm.len() != 3 { return 30; }
+        match cm.get(&c3) {
+            Some(v) => { if *v != 30 { return 31; } }
+            None => { return 31; }
+        }
+        match cm.get(&c4) {
+            Some(v) => { if *v != 44 { return 32; } }
+            None => { return 32; }
+        }
+        match cm.get(&c5) {
+            Some(v) => { if *v != 50 { return 33; } }
+            None => { return 33; }
+        }
+    }
+
+    // 4. Rehashing across multiple growth cycles (250+ entries, tombstones, second wave)
+    {
+        var big: IntMap = IntMap::new();
+        var i: i32 = 0;
+        while i < 250 {
+            match big.insert(i, i * 10 + 1) {
+                Some(_) => { return 40; }
+                None => {}
+            }
+            i = i + 1;
+        }
+        if big.len() != 250 { return 41; }
+
+        i = 0;
+        while i < 250 {
+            match big.get(&i) {
+                Some(v) => { if *v != i * 10 + 1 { return 42; } }
+                None => { return 42; }
+            }
+            i = i + 1;
+        }
+
+        // Remove all even keys (125 removals)
+        i = 0;
+        while i < 250 {
+            if (i % 2) == 0 {
+                match big.remove(&i) {
+                    Some(v) => { if v != i * 10 + 1 { return 43; } }
+                    None => { return 43; }
+                }
+            }
+            i = i + 1;
+        }
+        if big.len() != 125 { return 44; }
+
+        // Insert 200 more keys (250..450), triggering rehashes that clear tombstones
+        i = 250;
+        while i < 450 {
+            match big.insert(i, i * 10 + 1) {
+                Some(_) => { return 45; }
+                None => {}
+            }
+            i = i + 1;
+        }
+        if big.len() != 325 { return 46; }
+
+        i = 0;
+        while i < 450 {
+            if i < 250 && (i % 2) == 0 {
+                if big.contains(&i) { return 47; }
+            } else {
+                match big.get(&i) {
+                    Some(v) => { if *v != i * 10 + 1 { return 48; } }
+                    None => { return 48; }
+                }
+            }
+            i = i + 1;
+        }
+    }
+
+    // 5. ZST value map (HashSet-style HashMap(i32, ()))
+    {
+        var set: IntSet = IntSet::new();
+        var i: i32 = 0;
+        while i < 40 {
+            let _ = set.insert(i, ());
+            i = i + 1;
+        }
+        if set.len() != 40 { return 50; }
+        let k17: i32 = 17;
+        if !set.contains(&k17) { return 51; }
+        match set.remove(&k17) {
+            Some(_) => {}
+            None => { return 52; }
+        }
+        if set.len() != 39 || set.contains(&k17) { return 53; }
+    }
+
+    // 6. HashMap(String, Resource): exact drop counts on rehash, overwrite, remove, and drop
+    {
+        var sm: StrResMap = StrResMap::new();
+        var k: i32 = 1;
+        while k <= 30 {
+            let key: String = make_key("item_", k);
+            match sm.insert(key, Resource { id: k }) {
+                Some(_) => { return 60; }
+                None => {}
+            }
+            k = k + 1;
+        }
+        // Sum of 1..=30 is 465; zero drops should have occurred during inserts/rehashes
+        let c0: i32 = unsafe { DROP_COUNT };
+        if c0 != 0 || sm.len() != 30 { return 61; }
+
+        // Overwrite "item_10" (old id=10 -> new id=1000)
+        {
+            let dup_key: String = make_key("item_", 10);
+            match sm.insert(dup_key, Resource { id: 1000 }) {
+                Some(old) => {
+                    if old.id != 10 { return 62; }
+                    let c_mid: i32 = unsafe { DROP_COUNT };
+                    if c_mid != 0 { return 63; }
+                }
+                None => { return 64; }
+            }
+        }
+        // Old Resource(10) dropped exactly once; incoming dup_key String freed with zero leaks
+        let c1: i32 = unsafe { DROP_COUNT };
+        let s1: i32 = unsafe { DROP_SUM };
+        if c1 != 1 || s1 != 10 || sm.len() != 30 { return 65; }
+
+        // Remove "item_20" (id=20)
+        {
+            let probe_key: String = make_key("item_", 20);
+            match sm.remove(&probe_key) {
+                Some(removed) => {
+                    if removed.id != 20 { return 66; }
+                    let c_mid: i32 = unsafe { DROP_COUNT };
+                    if c_mid != 1 { return 67; }
+                }
+                None => { return 68; }
+            }
+        }
+        // Removed Resource(20) dropped once; stored String key dropped once
+        let c2: i32 = unsafe { DROP_COUNT };
+        let s2: i32 = unsafe { DROP_SUM };
+        if c2 != 2 || s2 != 30 || sm.len() != 29 { return 69; }
+
+        // Verify overwritten value is live
+        {
+            let check_key: String = make_key("item_", 10);
+            match sm.get(&check_key) {
+                Some(r) => { if r.id != 1000 { return 70; } }
+                None => { return 70; }
+            }
+        }
+    }
+    // Map dropped: remaining 29 Occupied Resources dropped (original sum 465 - 10 - 20 + 1000 = 1435)
+    // Total drops = 2 + 29 = 31; total sum = 30 + 1435 = 1465
+    let c_end: i32 = unsafe { DROP_COUNT };
+    let s_end: i32 = unsafe { DROP_SUM };
+    if c_end != 31 || s_end != 1465 { return 71; }
+
+    unsafe { puts("hashmap ok"); }
+    return 0;
+}

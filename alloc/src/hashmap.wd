@@ -1,0 +1,419 @@
+// Open-addressing hash map (`HashMap(K, V)`) using linear probing and
+// 3-state slot tags (`Empty = 0`, `Occupied = 1`, `Tombstone = 2`).
+
+use core::cmp::Eq;
+use core::hash::Hash;
+use core::mem::{align_of, checked_align_up, size_of};
+use core::ptr::{read, write};
+use scroll::raw::{
+    alloc_bytes,
+    checked_add_usize,
+    checked_mul_usize,
+    dangling_mut,
+    dealloc_bytes,
+    oom_abort,
+};
+
+const SLOT_EMPTY: u8 = 0;
+const SLOT_OCCUPIED: u8 = 1;
+const SLOT_TOMBSTONE: u8 = 2;
+const INITIAL_CAP: usize = 8;
+
+fn checked_add_or_abort(a: usize, b: usize) -> usize {
+    return match checked_add_usize(a, b) {
+        Some(v) => v,
+        None => {
+            oom_abort();
+            0
+        }
+    };
+}
+
+fn checked_mul_or_abort(a: usize, b: usize) -> usize {
+    return match checked_mul_usize(a, b) {
+        Some(v) => v,
+        None => {
+            oom_abort();
+            0
+        }
+    };
+}
+
+fn checked_align_or_abort(addr: usize, align: usize) -> usize {
+    return match checked_align_up(addr, align) {
+        Some(v) => v,
+        None => {
+            oom_abort();
+            0
+        }
+    };
+}
+
+// Multi-trait bounds (`comptime K: Hash + Eq`) are not yet parsed in `ward 0.2.0`;
+// enforce both traits at compile time via `comptime assert(K.implements(...))`.
+pub fn HashMap(comptime K: type, comptime V: type) -> type {
+    comptime assert(K.implements(Hash), "HashMap key type K must implement core::hash::Hash");
+    comptime assert(K.implements(Eq), "HashMap key type K must implement core::cmp::Eq");
+
+    return struct {
+        raw: *mut u8,
+        states: *mut u8,
+        keys: *mut K,
+        vals: *mut V,
+        len: usize,
+        tombstones: usize,
+        cap: usize,
+
+        // Creates an empty `HashMap(K, V)` without allocating heap memory.
+        pub fn new() -> Self {
+            return Self {
+                raw: (1 as usize) as *mut u8,
+                states: (1 as usize) as *mut u8,
+                keys: dangling_mut(K),
+                vals: dangling_mut(V),
+                len: 0,
+                tombstones: 0,
+                cap: 0,
+            };
+        }
+
+        pub fn len(self: &Self) -> usize {
+            return self.len;
+        }
+
+        pub fn is_empty(self: &Self) -> bool {
+            return self.len == 0;
+        }
+
+        fn key_ptr_at(keys: *mut K, idx: usize) -> *mut K {
+            comptime if (K.size() as usize) == 0 {
+                let _ = idx;
+                return keys;
+            } else {
+                // Invariant: Caller passes `idx < cap` for a live non-ZST `keys` array.
+                let p: *mut K = unsafe { keys.add(idx) };
+                return p;
+            }
+        }
+
+        fn val_ptr_at(vals: *mut V, idx: usize) -> *mut V {
+            comptime if (V.size() as usize) == 0 {
+                let _ = idx;
+                return vals;
+            } else {
+                // Invariant: Caller passes `idx < cap` for a live non-ZST `vals` array.
+                let p: *mut V = unsafe { vals.add(idx) };
+                return p;
+            }
+        }
+
+        fn needs_grow(self: &Self) -> bool {
+            if self.cap == 0 {
+                return true;
+            }
+            let used: usize = self.len + self.tombstones;
+            let lhs: usize = checked_mul_or_abort(used, 10);
+            let rhs: usize = checked_mul_or_abort(self.cap, 7);
+            return lhs >= rhs;
+        }
+
+        fn rehash(self: &mut Self, new_cap: usize) {
+            let states_bytes: usize = new_cap;
+            let keys_off: usize = checked_align_or_abort(states_bytes, align_of(K));
+            let keys_bytes: usize = checked_mul_or_abort(new_cap, size_of(K));
+            let after_keys: usize = checked_add_or_abort(keys_off, keys_bytes);
+            let vals_off: usize = checked_align_or_abort(after_keys, align_of(V));
+            let vals_bytes: usize = checked_mul_or_abort(new_cap, size_of(V));
+            let total_bytes: usize = checked_add_or_abort(vals_off, vals_bytes);
+
+            // Invariant: `new_cap >= INITIAL_CAP > 0`, so `total_bytes >= new_cap > 0`;
+            // `alloc_bytes` returns a non-null C-aligned buffer of `total_bytes` bytes.
+            let new_raw: *mut u8 = unsafe { alloc_bytes(total_bytes) };
+            let new_states: *mut u8 = new_raw;
+
+            var init_i: usize = 0;
+            while init_i < new_cap {
+                // Invariant: `0 <= init_i < new_cap <= total_bytes`; initializes tag array.
+                unsafe {
+                    new_states.add(init_i).write(SLOT_EMPTY);
+                }
+                init_i = init_i + 1;
+            }
+
+            var new_keys: *mut K = dangling_mut(K);
+            comptime if (K.size() as usize) > 0 {
+                // Invariant: `keys_off` is aligned for `K` and `keys_off + keys_bytes <= total_bytes`.
+                new_keys = unsafe { new_raw.add(keys_off) as *mut K };
+            }
+
+            var new_vals: *mut V = dangling_mut(V);
+            comptime if (V.size() as usize) > 0 {
+                // Invariant: `vals_off` is aligned for `V` and `vals_off + vals_bytes <= total_bytes`.
+                new_vals = unsafe { new_raw.add(vals_off) as *mut V };
+            }
+
+            let old_cap: usize = self.cap;
+            let old_raw: *mut u8 = self.raw;
+            let old_states: *mut u8 = self.states;
+            let old_keys: *mut K = self.keys;
+            let old_vals: *mut V = self.vals;
+
+            let mask: usize = new_cap - 1;
+            var i: usize = 0;
+            while i < old_cap {
+                // Invariant: `0 <= i < old_cap`; `old_states` has `old_cap` initialized tags.
+                let st: u8 = unsafe { old_states.add(i).read() };
+                if st == SLOT_OCCUPIED {
+                    let old_kp: *mut K = Self::key_ptr_at(old_keys, i);
+                    let old_vp: *mut V = Self::val_ptr_at(old_vals, i);
+                    // Invariant: Slot `i` is `SLOT_OCCUPIED`, so `old_kp` and `old_vp` hold
+                    // initialized values whose ownership transfers directly to the new table.
+                    let k: K = unsafe { read(K, old_kp as *const K) };
+                    let v: V = unsafe { read(V, old_vp as *const V) };
+
+                    var idx: usize = (k.hash() as usize) & mask;
+                    while true {
+                        // Invariant: `idx < new_cap` and `new_cap > self.len`, so an empty slot exists.
+                        let nst: u8 = unsafe { new_states.add(idx).read() };
+                        if nst == SLOT_EMPTY {
+                            let dst_kp: *mut K = Self::key_ptr_at(new_keys, idx);
+                            let dst_vp: *mut V = Self::val_ptr_at(new_vals, idx);
+                            // Invariant: Target slot `idx` is empty and uninitialized; write
+                            // moves `k` and `v` in without dropping overwritten slots.
+                            unsafe {
+                                new_states.add(idx).write(SLOT_OCCUPIED);
+                                write(K, dst_kp, k);
+                                write(V, dst_vp, v);
+                            }
+                            break;
+                        }
+                        idx = (idx + 1) & mask;
+                    }
+                }
+                i = i + 1;
+            }
+
+            self.raw = new_raw;
+            self.states = new_states;
+            self.keys = new_keys;
+            self.vals = new_vals;
+            self.cap = new_cap;
+            self.tombstones = 0;
+
+            if old_cap > 0 {
+                // Invariant: All occupied entries were moved out of `old_raw` into `new_raw`,
+                // so freeing `old_raw` releases only the old table storage without double-drops.
+                unsafe {
+                    dealloc_bytes(old_raw);
+                }
+            }
+        }
+
+        // Inserts `(key, val)`. If `key` already existed, replaces its value and
+        // returns `Some(old_val)` (dropping the incoming duplicate `key` cleanly).
+        pub fn insert(self: &mut Self, key: K, val: V) -> Option<V> {
+            if self.needs_grow() {
+                var next_cap: usize = INITIAL_CAP;
+                if self.cap > 0 {
+                    next_cap = checked_mul_or_abort(self.cap, 2);
+                }
+                self.rehash(next_cap);
+            }
+
+            let mask: usize = self.cap - 1;
+            var idx: usize = (key.hash() as usize) & mask;
+            var first_tombstone: usize = self.cap;
+
+            while true {
+                // Invariant: `idx < self.cap` and load factor `< 0.7` guarantees at least
+                // one `SLOT_EMPTY` slot in the table, so this loop always terminates.
+                let st: u8 = unsafe { self.states.add(idx).read() };
+                if st == SLOT_EMPTY {
+                    var target: usize = idx;
+                    if first_tombstone < self.cap {
+                        target = first_tombstone;
+                        self.tombstones = self.tombstones - 1;
+                    }
+                    let dst_kp: *mut K = Self::key_ptr_at(self.keys, target);
+                    let dst_vp: *mut V = Self::val_ptr_at(self.vals, target);
+                    // Invariant: `target < self.cap` is currently `SLOT_EMPTY` or `SLOT_TOMBSTONE`
+                    // (uninitialized key/value storage); `write` moves `key` and `val` in.
+                    unsafe {
+                        self.states.add(target).write(SLOT_OCCUPIED);
+                        write(K, dst_kp, key);
+                        write(V, dst_vp, val);
+                    }
+                    self.len = self.len + 1;
+                    return None;
+                } else if st == SLOT_TOMBSTONE {
+                    if first_tombstone == self.cap {
+                        first_tombstone = idx;
+                    }
+                } else {
+                    let kp: *mut K = Self::key_ptr_at(self.keys, idx);
+                    // Invariant: Slot `idx` is `SLOT_OCCUPIED`, so `kp` points to an initialized `K`.
+                    let is_match: bool = unsafe {
+                        let kref: &K = (kp as *const K) as &K;
+                        kref.eq(&key)
+                    };
+                    if is_match {
+                        let vp: *mut V = Self::val_ptr_at(self.vals, idx);
+                        // Invariant: Slot `idx` is `SLOT_OCCUPIED`; `read` moves old `V` out and
+                        // `write` immediately installs new `val` without dropping the slot.
+                        // The incoming duplicate `key` is dropped when `insert` returns.
+                        let old_val: V = unsafe {
+                            let prev: V = read(V, vp as *const V);
+                            write(V, vp, val);
+                            prev
+                        };
+                        return Some(old_val);
+                    }
+                }
+                idx = (idx + 1) & mask;
+            }
+            return None;
+        }
+
+        fn find_slot(self: &Self, key: &K) -> Option<usize> {
+            if self.len == 0 || self.cap == 0 {
+                return None;
+            }
+            let mask: usize = self.cap - 1;
+            var idx: usize = (key.hash() as usize) & mask;
+            while true {
+                // Invariant: `idx < self.cap` and at least one `SLOT_EMPTY` exists.
+                let st: u8 = unsafe { self.states.add(idx).read() };
+                if st == SLOT_EMPTY {
+                    return None;
+                }
+                if st == SLOT_OCCUPIED {
+                    let kp: *mut K = Self::key_ptr_at(self.keys, idx);
+                    // Invariant: Slot `idx` is `SLOT_OCCUPIED`, so `kp` points to an initialized `K`.
+                    let is_match: bool = unsafe {
+                        let kref: &K = (kp as *const K) as &K;
+                        kref.eq(key)
+                    };
+                    if is_match {
+                        return Some(idx);
+                    }
+                }
+                idx = (idx + 1) & mask;
+            }
+            return None;
+        }
+
+        pub fn get(self: &Self, key: &K) -> Option<&V> {
+            return match self.find_slot(key) {
+                Some(idx) => {
+                    let vp: *mut V = Self::val_ptr_at(self.vals, idx);
+                    // Invariant: `find_slot` only returns indices of `SLOT_OCCUPIED` slots;
+                    // returned reference lifetime is tied to `&self`.
+                    let r: &V = unsafe { (vp as *const V) as &V };
+                    Some(r)
+                }
+                None => None,
+            };
+        }
+
+        pub fn get_mut(self: &mut Self, key: &K) -> Option<&mut V> {
+            return match self.find_slot(key) {
+                Some(idx) => {
+                    let vp: *mut V = Self::val_ptr_at(self.vals, idx);
+                    // Invariant: `find_slot` only returns indices of `SLOT_OCCUPIED` slots;
+                    // returned mutable reference is exclusively tied to `&mut self`.
+                    let r: &mut V = unsafe { vp as &mut V };
+                    Some(r)
+                }
+                None => None,
+            };
+        }
+
+        pub fn contains(self: &Self, key: &K) -> bool {
+            return match self.find_slot(key) {
+                Some(_) => true,
+                None => false,
+            };
+        }
+
+        // Removes `key`, dropping the stored `K`, marking the slot `Tombstone`,
+        // and returning `Some(V)` if present.
+        pub fn remove(self: &mut Self, key: &K) -> Option<V> {
+            return match self.find_slot(key) {
+                Some(idx) => {
+                    let kp: *mut K = Self::key_ptr_at(self.keys, idx);
+                    let vp: *mut V = Self::val_ptr_at(self.vals, idx);
+                    // Invariant: Slot `idx` is `SLOT_OCCUPIED`. Transition tag to
+                    // `SLOT_TOMBSTONE` before dropping `K` and moving `V` out so the
+                    // slot can never be dropped again.
+                    unsafe {
+                        self.states.add(idx).write(SLOT_TOMBSTONE);
+                    }
+                    self.len = self.len - 1;
+                    self.tombstones = self.tombstones + 1;
+                    comptime if K.needs_drop() {
+                        // Invariant: `kp` held an initialized `K` for this now-tombstoned slot.
+                        unsafe {
+                            kp.drop_in_place();
+                        }
+                    }
+                    // Invariant: `vp` held an initialized `V`; `read` moves ownership to caller.
+                    let old_val: V = unsafe { read(V, vp as *const V) };
+                    Some(old_val)
+                }
+                None => None,
+            };
+        }
+
+        // Drops `K` and `V` only for `Occupied` slots, then frees the table buffer. Idempotent.
+        pub fn drop(self: &mut Self) {
+            if self.cap == 0 {
+                return;
+            }
+            let old_cap: usize = self.cap;
+            let old_raw: *mut u8 = self.raw;
+            let old_states: *mut u8 = self.states;
+            let old_keys: *mut K = self.keys;
+            let old_vals: *mut V = self.vals;
+
+            self.raw = (1 as usize) as *mut u8;
+            self.states = (1 as usize) as *mut u8;
+            self.keys = dangling_mut(K);
+            self.vals = dangling_mut(V);
+            self.len = 0;
+            self.tombstones = 0;
+            self.cap = 0;
+
+            comptime if K.needs_drop() || V.needs_drop() {
+                var i: usize = 0;
+                while i < old_cap {
+                    // Invariant: `0 <= i < old_cap`; only `SLOT_OCCUPIED` entries contain
+                    // initialized keys and values (never `Empty` or `Tombstone`).
+                    let st: u8 = unsafe { old_states.add(i).read() };
+                    if st == SLOT_OCCUPIED {
+                        comptime if K.needs_drop() {
+                            let kp: *mut K = Self::key_ptr_at(old_keys, i);
+                            // Invariant: Slot `i` is `SLOT_OCCUPIED`; drop `K` exactly once.
+                            unsafe {
+                                kp.drop_in_place();
+                            }
+                        }
+                        comptime if V.needs_drop() {
+                            let vp: *mut V = Self::val_ptr_at(old_vals, i);
+                            // Invariant: Slot `i` is `SLOT_OCCUPIED`; drop `V` exactly once.
+                            unsafe {
+                                vp.drop_in_place();
+                            }
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+
+            // Invariant: All occupied keys and values have been dropped, `old_raw` was
+            // allocated via `alloc_bytes`, and `self.cap` is reset to `0` for idempotency.
+            unsafe {
+                dealloc_bytes(old_raw);
+            }
+        }
+    };
+}

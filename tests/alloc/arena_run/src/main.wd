@@ -1,0 +1,158 @@
+// Tests alloc::arena::Arena: alignment, 64 KB chunk boundary stability,
+// oversized allocations (>64 KB), alloc_str, alloc_slice, empty slices, ZSTs, and drop.
+// mode: run
+// expect-exit: 0
+// expect-stdout: arena ok
+
+use core::cmp::str_eq;
+use core::mem::align_of;
+use alloc::arena::Arena;
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+struct Empty {}
+
+struct Padded {
+    tag: u8,
+    value: u64,
+}
+
+fn main() -> i32 {
+    // 1. Empty arena drop (no allocation performed)
+    {
+        let _empty: Arena = Arena::new();
+    }
+
+    // 2. Alignment checks across u8, u32, u64, and struct
+    var arena: Arena = Arena::new();
+    {
+        let b: &mut u8 = arena.alloc(u8, 0xAB);
+        if *b != 0xAB { return 1; }
+    }
+    {
+        let w: &mut u32 = arena.alloc(u32, 0x12345678);
+        if *w != 0x12345678 { return 2; }
+        let addr: usize = (w as *const u32) as usize;
+        if (addr % align_of(u32)) != 0 { return 2; }
+    }
+    {
+        let b2: &mut u8 = arena.alloc(u8, 0xCD);
+        if *b2 != 0xCD { return 3; }
+    }
+    {
+        let q: &mut u64 = arena.alloc(u64, 0x0102030405060708);
+        if *q != 0x0102030405060708 { return 4; }
+        let addr: usize = (q as *const u64) as usize;
+        if (addr % align_of(u64)) != 0 { return 4; }
+    }
+    {
+        let p: &mut Padded = arena.alloc(Padded, Padded { tag: 7, value: 999999 });
+        if p.tag != 7 || p.value != 999999 { return 5; }
+        let addr: usize = (p as *const Padded) as usize;
+        if (addr % align_of(Padded)) != 0 { return 5; }
+    }
+
+    // 3. ZST allocations (must not call malloc(0) or deref invalid pointers)
+    {
+        var zst_arena: Arena = Arena::new();
+        {
+            let u: &mut () = zst_arena.alloc((), ());
+            let _uv: () = *u;
+        }
+        {
+            let e: &mut Empty = zst_arena.alloc(Empty, Empty {});
+            let _ev: Empty = *e;
+        }
+        {
+            let empty_arr: [Empty; 0] = [];
+            let es: &[Empty] = zst_arena.alloc_slice(Empty, &empty_arr);
+            if es.len() != 0 { return 6; }
+        }
+    }
+
+    // 4. Empty slice and alloc_str (empty + non-empty)
+    {
+        let empty_u32: [u32; 0] = [];
+        let s_empty: &[u32] = arena.alloc_slice(u32, &empty_u32);
+        if s_empty.len() != 0 { return 7; }
+    }
+    {
+        let empty_str: &str = arena.alloc_str("");
+        if empty_str.len() != 0 || !str_eq(empty_str, "") { return 8; }
+    }
+    var saved_str_ptr: *const u8 = (1 as usize) as *const u8;
+    var saved_str_len: usize = 0;
+    {
+        let copied: &str = arena.alloc_str("hello ward arena");
+        if !str_eq(copied, "hello ward arena") { return 9; }
+        saved_str_ptr = copied.as_ptr();
+        saved_str_len = copied.len();
+    }
+
+    // 5. alloc_slice with non-empty data
+    {
+        let nums: [u32; 4] = [10, 20, 30, 40];
+        let sl: &[u32] = arena.alloc_slice(u32, &nums);
+        if sl.len() != 4 || sl[0] != 10 || sl[1] != 20 || sl[2] != 30 || sl[3] != 40 {
+            return 10;
+        }
+    }
+
+    // 6. Crossing the 64 KB chunk boundary: earlier allocations must stay valid
+    var first_ptr: *const u64 = (8 as usize) as *const u64;
+    {
+        let first: &mut u64 = arena.alloc(u64, 0xCAFEBABEDEADBEEF);
+        first_ptr = first as *const u64;
+    }
+    var i: usize = 0;
+    while i < 10000 {
+        let slot: &mut u64 = arena.alloc(u64, (i as u64) * 3 + 1);
+        if *slot != (i as u64) * 3 + 1 { return 11; }
+        i = i + 1;
+    }
+    // Verify earlier allocations in the first chunk are still intact at their original addresses
+    unsafe {
+        if first_ptr.read() != 0xCAFEBABEDEADBEEF { return 12; }
+        let old_s: &str = saved_str_ptr.as_slice(saved_str_len);
+        if !str_eq(old_s, "hello ward arena") { return 13; }
+    }
+
+    // 7. Oversized single allocation (> 64 KB) gets its own dedicated chunk
+    var big_buf: [u8; 70000] = [0; 70000];
+    big_buf[0] = 42;
+    big_buf[35000] = 99;
+    big_buf[69999] = 200;
+    {
+        let big_slice: &[u8] = arena.alloc_slice(u8, &big_buf);
+        if big_slice.len() != 70000 { return 14; }
+        if big_slice[0] != 42 || big_slice[35000] != 99 || big_slice[69999] != 200 {
+            return 15;
+        }
+    }
+    // Subsequent small allocation after oversized chunk still succeeds and preserves old data
+    {
+        let tail: &mut u64 = arena.alloc(u64, 777);
+        if *tail != 777 { return 16; }
+    }
+    unsafe {
+        if first_ptr.read() != 0xCAFEBABEDEADBEEF { return 17; }
+    }
+
+    // 8. Oversized allocation as the very first allocation of a fresh arena
+    {
+        var big_first: Arena = Arena::new();
+        {
+            let big_slice2: &[u8] = big_first.alloc_slice(u8, &big_buf);
+            if big_slice2.len() != 70000 || big_slice2[0] != 42 || big_slice2[69999] != 200 {
+                return 18;
+            }
+        }
+        {
+            let small_after: &mut u32 = big_first.alloc(u32, 1234);
+            if *small_after != 1234 { return 19; }
+        }
+    }
+
+    unsafe { puts("arena ok"); }
+    return 0;
+}

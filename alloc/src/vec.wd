@@ -1,0 +1,267 @@
+// Growable heap-allocated contiguous array (`Vec(T)`) for `alloc::vec`.
+
+use core::mem::size_of;
+use core::ptr::{read, write};
+use scroll::raw::{
+    alloc_bytes,
+    checked_add_usize,
+    checked_mul_usize,
+    dangling_mut,
+    dealloc_bytes,
+    oom_abort,
+    realloc_bytes,
+};
+
+const INITIAL_CAP: usize = 8;
+
+pub fn Vec(comptime T: type) -> type {
+    return struct {
+        ptr: *mut T,
+        len: usize,
+        cap: usize,
+
+        // Creates an empty `Vec(T)` without allocating on the heap.
+        pub fn new() -> Self {
+            comptime if (T.size() as usize) == 0 {
+                return Self {
+                    ptr: dangling_mut(T),
+                    len: 0,
+                    cap: ~(0 as usize),
+                };
+            } else {
+                return Self {
+                    ptr: dangling_mut(T),
+                    len: 0,
+                    cap: 0,
+                };
+            }
+        }
+
+        // Creates an empty `Vec(T)` with space for at least `cap` elements.
+        // Does not allocate when `cap == 0` or `T` is zero-sized.
+        pub fn with_capacity(cap: usize) -> Self {
+            comptime if (T.size() as usize) == 0 {
+                return Self::new();
+            } else {
+                if cap == 0 {
+                    return Self::new();
+                }
+                let bytes: usize = match checked_mul_usize(cap, size_of(T)) {
+                    Some(b) => b,
+                    None => {
+                        oom_abort();
+                        0
+                    }
+                };
+                // Invariant: `cap > 0` and `size_of(T) > 0`, so `bytes > 0`;
+                // `alloc_bytes` returns a non-null buffer aligned for `T` (or aborts on OOM).
+                let raw: *mut u8 = unsafe { alloc_bytes(bytes) };
+                return Self {
+                    ptr: raw as *mut T,
+                    len: 0,
+                    cap: cap,
+                };
+            }
+        }
+
+        pub fn len(self: &Self) -> usize {
+            return self.len;
+        }
+
+        pub fn is_empty(self: &Self) -> bool {
+            return self.len == 0;
+        }
+
+        pub fn capacity(self: &Self) -> usize {
+            return self.cap;
+        }
+
+        pub fn as_ptr(self: &Self) -> *const T {
+            return self.ptr as *const T;
+        }
+
+        pub fn as_mut_ptr(self: &mut Self) -> *mut T {
+            return self.ptr;
+        }
+
+        // Ensures capacity for at least `additional` more elements beyond `self.len`.
+        pub fn reserve(self: &mut Self, additional: usize) {
+            let needed: usize = match checked_add_usize(self.len, additional) {
+                Some(n) => n,
+                None => {
+                    oom_abort();
+                    0
+                }
+            };
+            comptime if (T.size() as usize) == 0 {
+                let _ = needed;
+                return;
+            } else {
+                if needed <= self.cap {
+                    return;
+                }
+                var new_cap: usize = INITIAL_CAP;
+                if self.cap > 0 {
+                    new_cap = match checked_mul_usize(self.cap, 2) {
+                        Some(doubled) => doubled,
+                        None => needed,
+                    };
+                }
+                if new_cap < needed {
+                    new_cap = needed;
+                }
+                let new_bytes: usize = match checked_mul_usize(new_cap, size_of(T)) {
+                    Some(b) => b,
+                    None => {
+                        oom_abort();
+                        0
+                    }
+                };
+                if self.cap == 0 {
+                    // Invariant: `new_bytes > 0`; fresh allocation replaces dangling pointer.
+                    let raw: *mut u8 = unsafe { alloc_bytes(new_bytes) };
+                    self.ptr = raw as *mut T;
+                } else {
+                    // Invariant: `self.cap > 0` implies `self.ptr` is a live heap buffer
+                    // previously obtained from `alloc_bytes`/`realloc_bytes`, and `new_bytes > 0`.
+                    let raw: *mut u8 = unsafe { realloc_bytes(self.ptr as *mut u8, new_bytes) };
+                    self.ptr = raw as *mut T;
+                }
+                self.cap = new_cap;
+            }
+        }
+
+        pub fn push(self: &mut Self, item: T) {
+            comptime if (T.size() as usize) == 0 {
+                if self.len == ~(0 as usize) {
+                    oom_abort();
+                }
+                // Invariant: `T` is zero-sized; `self.ptr` points to valid static ZST storage
+                // and `write` moves `item` without dropping or heap-allocating.
+                unsafe {
+                    write(T, self.ptr, item);
+                }
+                self.len = self.len + 1;
+            } else {
+                if self.len == self.cap {
+                    self.reserve(1);
+                }
+                // Invariant: After `reserve(1)`, `self.len < self.cap`, so `self.ptr.add(self.len)`
+                // is an in-bounds, aligned, uninitialized slot within the owned heap buffer.
+                unsafe {
+                    write(T, self.ptr.add(self.len), item);
+                }
+                self.len = self.len + 1;
+            }
+        }
+
+        pub fn pop(self: &mut Self) -> Option<T> {
+            if self.len == 0 {
+                return None;
+            }
+            self.len = self.len - 1;
+            comptime if (T.size() as usize) == 0 {
+                // Invariant: `T` is zero-sized; `self.ptr` points to valid static ZST storage,
+                // and decrementing `self.len` transfers ownership of one logical element out.
+                let val: T = unsafe { read(T, self.ptr as *const T) };
+                return Some(val);
+            } else {
+                // Invariant: `self.len` was decremented from a valid count, so `self.ptr.add(self.len)`
+                // holds an initialized `T` whose ownership is moved out without dropping the slot.
+                let val: T = unsafe { read(T, self.ptr.add(self.len) as *const T) };
+                return Some(val);
+            }
+        }
+
+        // Drops all live elements in `0..len` and sets `len = 0` while preserving capacity.
+        pub fn clear(self: &mut Self) {
+            let old_len: usize = self.len;
+            self.len = 0;
+            comptime if T.needs_drop() {
+                var i: usize = 0;
+                while i < old_len {
+                    comptime if (T.size() as usize) == 0 {
+                        // Invariant: `i < old_len` logical ZST elements remain to be dropped;
+                        // `self.ptr` points to valid static ZST storage.
+                        unsafe {
+                            self.ptr.drop_in_place();
+                        }
+                    } else {
+                        // Invariant: `0 <= i < old_len <= self.cap`; element `i` is initialized
+                        // and `self.len` is already `0`, so each element is dropped exactly once.
+                        unsafe {
+                            self.ptr.add(i).drop_in_place();
+                        }
+                    }
+                    i = i + 1;
+                }
+            }
+        }
+
+        pub fn get(self: &Self, index: usize) -> Option<&T> {
+            if index >= self.len {
+                return None;
+            }
+            comptime if (T.size() as usize) == 0 {
+                // Invariant: `index < self.len` and `T` is zero-sized; `self.ptr` points
+                // to valid static ZST storage and the reference is bound to `&self`.
+                let r: &T = unsafe { (self.ptr as *const T) as &T };
+                return Some(r);
+            } else {
+                // Invariant: `index < self.len <= self.cap`; `self.ptr.add(index)` points to
+                // an initialized element whose lifetime is tied to `&self`.
+                let r: &T = unsafe { (self.ptr.add(index) as *const T) as &T };
+                return Some(r);
+            }
+        }
+
+        pub fn get_mut(self: &mut Self, index: usize) -> Option<&mut T> {
+            if index >= self.len {
+                return None;
+            }
+            comptime if (T.size() as usize) == 0 {
+                // Invariant: `index < self.len` and `T` is zero-sized; `self.ptr` points
+                // to valid static ZST storage and the reference is exclusively tied to `&mut self`.
+                let r: &mut T = unsafe { self.ptr as &mut T };
+                return Some(r);
+            } else {
+                // Invariant: `index < self.len <= self.cap`; `self.ptr.add(index)` points to
+                // an initialized element exclusively borrowed via `&mut self`.
+                let r: &mut T = unsafe { self.ptr.add(index) as &mut T };
+                return Some(r);
+            }
+        }
+
+        pub fn as_slice(self: &Self) -> &[T] {
+            // Invariant: When `self.len > 0` and `T.size() > 0`, `self.ptr` points to `self.len`
+            // contiguous initialized elements; when `self.len == 0` or ZST, `self.ptr` is non-null
+            // and aligned. Returned slice lifetime is tied to `&self`.
+            let s: &[T] = unsafe { (self.ptr as *const T).as_slice(self.len) };
+            return s;
+        }
+
+        pub fn as_mut_slice(self: &mut Self) -> &mut [T] {
+            // Invariant: Same as `as_slice`, with exclusive access guaranteed by `&mut self`.
+            let s: &mut [T] = unsafe { self.ptr.as_mut_slice(self.len) };
+            return s;
+        }
+
+        // Drops all live elements and frees the heap buffer (if allocated). Idempotent.
+        pub fn drop(self: &mut Self) {
+            self.clear();
+            comptime if (T.size() as usize) > 0 {
+                if self.cap > 0 {
+                    let old_ptr: *mut u8 = self.ptr as *mut u8;
+                    self.ptr = dangling_mut(T);
+                    self.cap = 0;
+                    // Invariant: All elements in `0..len` have been dropped by `clear()`,
+                    // `old_ptr` was allocated via `alloc_bytes`/`realloc_bytes`, and
+                    // `self.cap` is reset to `0` so repeated `drop` calls cannot double-free.
+                    unsafe {
+                        dealloc_bytes(old_ptr);
+                    }
+                }
+            }
+        }
+    };
+}

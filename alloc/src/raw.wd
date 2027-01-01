@@ -1,0 +1,102 @@
+// Private libc allocator bindings and OOM / checked-arithmetic helpers for `alloc`.
+
+extern "C" fn malloc(size: usize) -> *mut u8;
+extern "C" fn realloc(ptr: *mut u8, size: usize) -> *mut u8;
+extern "C" fn free(ptr: *mut u8);
+extern "C" fn abort();
+
+// Aborts the process immediately on out-of-memory or allocation size overflow.
+pub fn oom_abort() {
+    // Invariant: `libc::abort` unconditionally terminates the process with no memory preconditions.
+    unsafe {
+        abort();
+    }
+}
+
+// Returns `Some(a + b)` or `None` if `a + b` would overflow `usize`.
+pub fn checked_add_usize(a: usize, b: usize) -> Option<usize> {
+    let max_usize: usize = ~(0 as usize);
+    if a > max_usize - b {
+        return None;
+    }
+    return Some(a + b);
+}
+
+// Returns `Some(a * b)` or `None` if `a * b` would overflow `usize`.
+pub fn checked_mul_usize(a: usize, b: usize) -> Option<usize> {
+    if a == 0 || b == 0 {
+        return Some(0);
+    }
+    let max_usize: usize = ~(0 as usize);
+    if a > max_usize / b {
+        return None;
+    }
+    return Some(a * b);
+}
+
+// Valid, 8-byte-aligned static backing byte(s) for zero-sized type (ZST) references
+// so C11 codegen (where ZSTs occupy 1 byte) never dereferences an unmapped address.
+static mut ZST_SENTINEL: [u64; 2] = [0; 2];
+
+// Returns a non-null, properly aligned pointer for empty allocations and ZSTs.
+// For ZSTs (`T.size() == 0`), points to `ZST_SENTINEL` (valid without heap allocation).
+// For non-ZSTs, returns an aligned dangling pointer that must never be dereferenced.
+pub fn dangling_mut(comptime T: type) -> *mut T {
+    comptime if (T.size() as usize) == 0 {
+        // Invariant: `ZST_SENTINEL` is valid, 8-byte-aligned static storage;
+        // ZST reads/writes only touch dummy `_zst` padding bytes with no semantic payload.
+        let p: *mut T = unsafe { (&mut ZST_SENTINEL[0]) as *mut u64 as *mut T };
+        return p;
+    } else {
+        let align: usize = T.align() as usize;
+        return align as *mut T;
+    }
+}
+
+// Allocates `size` bytes via `libc::malloc`, aborting on OOM.
+// Caller must pass `size > 0`.
+pub unsafe fn alloc_bytes(size: usize) -> *mut u8 {
+    if size == 0 {
+        oom_abort();
+    }
+    // Invariant: `size > 0`; `libc::malloc` returns either NULL or a valid
+    // allocation of at least `size` bytes aligned for fundamental C types.
+    unsafe {
+        let p: *mut u8 = malloc(size);
+        if (p as usize) == 0 {
+            abort();
+        }
+        return p;
+    }
+}
+
+// Resizes a live heap allocation `ptr` to `new_size` bytes via `libc::realloc`,
+// aborting on OOM. Caller must pass a valid live `ptr` from `alloc_bytes`/`realloc_bytes`
+// and `new_size > 0`.
+pub unsafe fn realloc_bytes(ptr: *mut u8, new_size: usize) -> *mut u8 {
+    if new_size == 0 || (ptr as usize) == 0 {
+        oom_abort();
+    }
+    // Invariant: `ptr` is a non-null live allocation previously returned by
+    // `malloc`/`realloc`, and `new_size > 0`.
+    unsafe {
+        let p: *mut u8 = realloc(ptr, new_size);
+        if (p as usize) == 0 {
+            abort();
+        }
+        return p;
+    }
+}
+
+// Frees a live heap allocation previously returned by `alloc_bytes`/`realloc_bytes`.
+// Safe no-op if `ptr` is null.
+pub unsafe fn dealloc_bytes(ptr: *mut u8) {
+    if (ptr as usize) == 0 {
+        return;
+    }
+    // Invariant: Caller guarantees `ptr` is a live, unfreed allocation from
+    // `alloc_bytes` or `realloc_bytes`.
+    unsafe {
+        free(ptr);
+    }
+}

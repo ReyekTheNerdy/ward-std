@@ -1,0 +1,120 @@
+// Tests alloc::string::String: new, from_str, push_byte, push_str, as_c_str,
+// push_u64, push_i64 (including 0, u64::MAX, i64::MIN), clear, drop, Eq, and Hash.
+// mode: run
+// expect-exit: 0
+// expect-stdout: string ok
+
+use core::cmp::{Eq, str_eq};
+use core::hash::{Hash, hash_str};
+use alloc::string::String;
+
+extern "C" fn puts(s: *const u8) -> i32;
+extern "C" fn strlen(s: *const u8) -> usize;
+
+fn main() -> i32 {
+    // 1. Empty String and as_c_str on empty String
+    {
+        var empty: String = String::new();
+        if empty.len() != 0 || !empty.is_empty() || !str_eq(empty.as_str(), "") {
+            return 1;
+        }
+        let cptr: *const u8 = empty.as_c_str();
+        if (cptr as usize) == 0 { return 2; }
+        unsafe {
+            if cptr.read() != 0 || strlen(cptr) != 0 { return 3; }
+        }
+        if empty.len() != 0 || !empty.is_empty() { return 4; }
+    }
+
+    // 2. from_str, push_byte, push_str, as_c_str (unchanged len + null terminator)
+    {
+        var s: String = String::from_str("hello");
+        if s.len() != 5 || s.is_empty() || !str_eq(s.as_str(), "hello") {
+            return 5;
+        }
+        s.push_byte(32); // ' '
+        s.push_str("ward");
+        if s.len() != 10 || !str_eq(s.as_str(), "hello ward") {
+            return 6;
+        }
+        let cptr: *const u8 = s.as_c_str();
+        if (cptr as usize) == 0 || s.len() != 10 { return 7; }
+        unsafe {
+            if strlen(cptr) != 10 || cptr.add(10).read() != 0 { return 8; }
+            if cptr.add(0).read() != 104 || cptr.add(9).read() != 100 { return 9; }
+        }
+        // Appending after as_c_str overwrites old NUL and grows normally
+        s.push_str("!");
+        if s.len() != 11 || !str_eq(s.as_str(), "hello ward!") { return 10; }
+        let cptr2: *const u8 = s.as_c_str();
+        unsafe {
+            if strlen(cptr2) != 11 || cptr2.add(11).read() != 0 { return 11; }
+        }
+
+        // clear + reuse
+        s.clear();
+        if s.len() != 0 || !s.is_empty() || !str_eq(s.as_str(), "") { return 12; }
+        s.push_str("reused");
+        if !str_eq(s.as_str(), "reused") { return 13; }
+    }
+
+    // 3. push_u64 edge cases: 0, normal, u64::MAX
+    {
+        var s0: String = String::new();
+        s0.push_u64(0);
+        if !str_eq(s0.as_str(), "0") { return 20; }
+
+        var s1: String = String::new();
+        s1.push_u64(1234567890);
+        if !str_eq(s1.as_str(), "1234567890") { return 21; }
+
+        var smax: String = String::new();
+        smax.push_u64(18446744073709551615);
+        if !str_eq(smax.as_str(), "18446744073709551615") { return 22; }
+    }
+
+    // 4. push_i64 edge cases: 0, positive, -1, i64::MAX, i64::MIN (no UBSan overflow)
+    {
+        var s0: String = String::new();
+        s0.push_i64(0);
+        if !str_eq(s0.as_str(), "0") { return 30; }
+
+        var spos: String = String::new();
+        spos.push_i64(9223372036854775807);
+        if !str_eq(spos.as_str(), "9223372036854775807") { return 31; }
+
+        var sneg1: String = String::new();
+        sneg1.push_i64(-1);
+        if !str_eq(sneg1.as_str(), "-1") { return 32; }
+
+        var smin: String = String::new();
+        let i64_min: i64 = (-9223372036854775807) - 1;
+        smin.push_i64(i64_min);
+        if !str_eq(smin.as_str(), "-9223372036854775808") { return 33; }
+    }
+
+    // 5. Eq and Hash consistency with &str
+    {
+        let a: String = String::from_str("foobar");
+        let b: String = String::from_str("foobar");
+        let c: String = String::from_str("foobaz");
+        let d: String = String::from_str("foo");
+        let e: String = String::from_str("");
+
+        if !a.eq(&b) { return 40; }
+        if a.eq(&c) { return 41; }
+        if a.eq(&d) { return 42; }
+        if !e.eq(&String::new()) { return 43; }
+
+        if a.hash() != hash_str("foobar") { return 44; }
+        if a.hash() != a.as_str().hash() { return 45; }
+        if a.hash() != 0x85944171f73967e8 { return 46; }
+        if e.hash() != hash_str("") || e.hash() != 0xcbf29ce484222325 { return 47; }
+
+        let single: String = String::from_str("a");
+        if single.hash() != 0xaf63dc4c8601ec8c { return 48; }
+    }
+
+    unsafe { puts("string ok"); }
+    return 0;
+}

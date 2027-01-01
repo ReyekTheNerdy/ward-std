@@ -1,0 +1,12 @@
+// Negative visibility test: private `alloc::raw` module must not be accessible
+// from external consumer scrolls.
+// mode: check
+// expect-fail
+// expect-stderr: private
+
+use alloc::raw::oom_abort;
+
+fn main() -> i32 {
+    oom_abort();
+    return 0;
+}

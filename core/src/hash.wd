@@ -136,8 +136,12 @@ impl(comptime T: Hash) Hash for &[T] {
 
 impl(comptime T: Hash, comptime N: usize) Hash for [T; N] {
     fn hash(self: &Self) -> u64 {
-        let s: &[T] = self;
-        return s.hash();
+        comptime if N == 0 {
+            return FNV_OFFSET_BASIS;
+        } else {
+            let s: &[T] = self;
+            return s.hash();
+        }
     }
 }
 

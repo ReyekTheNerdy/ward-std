@@ -1,0 +1,17 @@
+// Compile-time guard test: `HashMap(K, V)` rejects key types that do not implement `Hash`.
+// mode: check
+// expect-fail
+// expect-stderr: must implement core::hash::Hash
+
+use alloc::hashmap::HashMap;
+
+struct NoHash {
+    x: i32,
+}
+
+type BadMap = HashMap(NoHash, i32);
+
+fn main() -> i32 {
+    let _m: BadMap = BadMap::new();
+    return 0;
+}

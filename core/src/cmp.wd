@@ -103,14 +103,18 @@ impl(comptime T: Eq) Eq for &[T] {
 
 impl(comptime T: Eq, comptime N: usize) Eq for [T; N] {
     fn eq(self: &Self, other: &Self) -> bool {
-        var i: usize = 0;
-        while i < N {
-            if !self[i].eq(&other[i]) {
-                return false;
+        comptime if N == 0 {
+            return true;
+        } else {
+            var i: usize = 0;
+            while i < N {
+                if !self[i].eq(&other[i]) {
+                    return false;
+                }
+                i = i + 1;
             }
-            i = i + 1;
+            return true;
         }
-        return true;
     }
 }
 

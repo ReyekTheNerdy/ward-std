@@ -1,0 +1,120 @@
+// Growable heap-allocated UTF-8 byte string (`String`) backed by `Vec(u8)`.
+
+use core::cmp::{Eq, bytes_eq};
+use core::hash::{Hash, fnv1a_bytes};
+use scroll::vec::Vec;
+
+type ByteVec = Vec(u8);
+
+pub struct String {
+    buf: ByteVec,
+}
+
+impl String {
+    pub fn new() -> String {
+        return String { buf: ByteVec::new() };
+    }
+
+    pub fn from_str(s: &str) -> String {
+        var out: String = String { buf: ByteVec::with_capacity(s.len()) };
+        out.push_str(s);
+        return out;
+    }
+
+    pub fn len(self: &Self) -> usize {
+        return self.buf.len();
+    }
+
+    pub fn is_empty(self: &Self) -> bool {
+        return self.buf.is_empty();
+    }
+
+    pub fn as_str(self: &Self) -> &str {
+        return self.buf.as_slice();
+    }
+
+    // Ensures capacity for `len + 1`, writes a NUL byte at `bytes[len]` without
+    // changing `self.len()`, and returns a non-null C-string pointer.
+    pub fn as_c_str(self: &mut Self) -> *const u8 {
+        self.buf.reserve(1);
+        let n: usize = self.buf.len();
+        let ptr: *mut u8 = self.buf.as_mut_ptr();
+        // Invariant: `self.buf.reserve(1)` guarantees `capacity >= n + 1 >= 1`,
+        // so `ptr` is a valid heap allocation and `ptr.add(n)` is an in-bounds spare byte.
+        unsafe {
+            ptr.add(n).write(0);
+        }
+        return self.buf.as_ptr();
+    }
+
+    pub fn push_byte(self: &mut Self, b: u8) {
+        self.buf.push(b);
+    }
+
+    pub fn push_str(self: &mut Self, s: &str) {
+        let n: usize = s.len();
+        if n == 0 {
+            return;
+        }
+        self.buf.reserve(n);
+        var i: usize = 0;
+        while i < n {
+            self.buf.push(s[i]);
+            i = i + 1;
+        }
+    }
+
+    pub fn push_u64(self: &mut Self, n: u64) {
+        if n == 0 {
+            self.push_byte(48); // '0'
+            return;
+        }
+        var digits: [u8; 20] = [0; 20];
+        var count: usize = 0;
+        var rem: u64 = n;
+        while rem > 0 {
+            let d: u8 = (rem % 10) as u8;
+            digits[count] = 48 + d;
+            count = count + 1;
+            rem = rem / 10;
+        }
+        self.buf.reserve(count);
+        while count > 0 {
+            count = count - 1;
+            self.buf.push(digits[count]);
+        }
+    }
+
+    pub fn push_i64(self: &mut Self, n: i64) {
+        if n < 0 {
+            self.push_byte(45); // '-'
+            // Compute magnitude in unsigned two's-complement arithmetic so
+            // `i64::MIN` (`-9223372036854775808`) never triggers signed overflow under UBSan.
+            let mag: u64 = (~(n as u64)) + 1;
+            self.push_u64(mag);
+        } else {
+            self.push_u64(n as u64);
+        }
+    }
+
+    pub fn clear(self: &mut Self) {
+        self.buf.clear();
+    }
+
+    // Frees the underlying byte buffer. Safe and idempotent alongside automatic field drop.
+    pub fn drop(self: &mut Self) {
+        self.buf.drop();
+    }
+}
+
+impl Eq for String {
+    fn eq(self: &Self, other: &Self) -> bool {
+        return bytes_eq(self.as_str(), other.as_str());
+    }
+}
+
+impl Hash for String {
+    fn hash(self: &Self) -> u64 {
+        return fnv1a_bytes(self.as_str());
+    }
+}

@@ -1,0 +1,242 @@
+// Tests alloc::vec::Vec(T): empty Vec, with_capacity, geometric growth across
+// reallocations, pop to None, bounds-checked get/get_mut, as_slice/as_mut_slice,
+// clear + reuse, ZST Vec(()), and exact Resource drop counts.
+// mode: run
+// expect-exit: 0
+// expect-stdout: vec ok
+
+use alloc::vec::Vec;
+
+extern "C" fn puts(s: *const u8) -> i32;
+
+static mut DROP_COUNT: i32 = 0;
+static mut DROP_SUM: i32 = 0;
+
+struct Resource {
+    id: i32,
+}
+
+impl Resource {
+    fn drop(self: &mut Self) {
+        unsafe {
+            DROP_COUNT = DROP_COUNT + 1;
+            DROP_SUM = DROP_SUM + self.id;
+        }
+    }
+}
+
+struct ZstResource {}
+
+impl ZstResource {
+    fn drop(self: &mut Self) {
+        unsafe {
+            DROP_COUNT = DROP_COUNT + 1;
+        }
+    }
+}
+
+type IntVec = Vec(i32);
+type UnitVec = Vec(());
+type ResVec = Vec(Resource);
+type ZstResVec = Vec(ZstResource);
+
+fn main() -> i32 {
+    // 1. Empty Vec: zero allocation, empty checks, None on pop/get
+    {
+        var v: IntVec = IntVec::new();
+        if v.len() != 0 || !v.is_empty() || v.capacity() != 0 { return 1; }
+        if v.as_slice().len() != 0 || v.as_mut_slice().len() != 0 { return 2; }
+        match v.pop() {
+            Some(_) => { return 3; }
+            None => {}
+        }
+        match v.get(0) {
+            Some(_) => { return 4; }
+            None => {}
+        }
+        match v.get_mut(0) {
+            Some(_) => { return 5; }
+            None => {}
+        }
+    }
+
+    // 2. with_capacity(0) and with_capacity(16)
+    {
+        let v0: IntVec = IntVec::with_capacity(0);
+        if v0.len() != 0 || v0.capacity() != 0 { return 6; }
+
+        var v16: IntVec = IntVec::with_capacity(16);
+        if v16.len() != 0 || !v16.is_empty() || v16.capacity() < 16 { return 7; }
+        v16.push(42);
+        if v16.len() != 1 || v16.is_empty() { return 8; }
+    }
+
+    // 3. Geometric growth across multiple reallocations, get/get_mut, slices
+    {
+        var v: IntVec = IntVec::new();
+        var i: i32 = 0;
+        while i < 100 {
+            v.push(i * 3);
+            i = i + 1;
+        }
+        if v.len() != 100 || v.capacity() < 100 { return 10; }
+
+        match v.get(0) {
+            Some(r) => { if *r != 0 { return 11; } }
+            None => { return 11; }
+        }
+        match v.get(99) {
+            Some(r) => { if *r != 297 { return 12; } }
+            None => { return 12; }
+        }
+        match v.get(100) {
+            Some(_) => { return 13; }
+            None => {}
+        }
+
+        match v.get_mut(50) {
+            Some(r) => { *r = 9999; }
+            None => { return 14; }
+        }
+        match v.get_mut(100) {
+            Some(_) => { return 15; }
+            None => {}
+        }
+
+        {
+            let sl: &[i32] = v.as_slice();
+            if sl.len() != 100 || sl[50] != 9999 || sl[99] != 297 { return 16; }
+        }
+        {
+            let msl: &mut [i32] = v.as_mut_slice();
+            msl[0] = -7;
+        }
+        match v.get(0) {
+            Some(r) => { if *r != -7 { return 17; } }
+            None => { return 17; }
+        }
+
+        // Pop down to None
+        var expected: i32 = 99;
+        while expected >= 0 {
+            match v.pop() {
+                Some(val) => {
+                    var want: i32 = expected * 3;
+                    if expected == 50 { want = 9999; }
+                    if expected == 0 { want = -7; }
+                    if val != want { return 18; }
+                }
+                None => { return 19; }
+            }
+            expected = expected - 1;
+        }
+        if !v.is_empty() || v.len() != 0 { return 20; }
+        match v.pop() {
+            Some(_) => { return 21; }
+            None => {}
+        }
+
+        // Clear + reuse preserves capacity
+        let cap_before: usize = v.capacity();
+        v.push(11);
+        v.push(22);
+        v.clear();
+        if v.len() != 0 || !v.is_empty() || v.capacity() != cap_before { return 22; }
+        v.push(33);
+        if v.len() != 1 { return 23; }
+        match v.get(0) {
+            Some(r) => { if *r != 33 { return 24; } }
+            None => { return 24; }
+        }
+    }
+
+    // 4. Vec(()) ZST behavior (no allocation or free)
+    {
+        var uv: UnitVec = UnitVec::new();
+        if uv.len() != 0 || !uv.is_empty() { return 30; }
+        uv.push(());
+        uv.push(());
+        uv.push(());
+        if uv.len() != 3 || uv.is_empty() { return 31; }
+        if uv.as_slice().len() != 3 || uv.as_mut_slice().len() != 3 { return 32; }
+        match uv.get(2) {
+            Some(u) => { let _x: () = *u; }
+            None => { return 33; }
+        }
+        match uv.get(3) {
+            Some(_) => { return 34; }
+            None => {}
+        }
+        match uv.get_mut(1) {
+            Some(u) => { *u = (); }
+            None => { return 35; }
+        }
+        match uv.pop() {
+            Some(_) => {}
+            None => { return 36; }
+        }
+        if uv.len() != 2 { return 37; }
+        uv.clear();
+        if uv.len() != 0 { return 38; }
+        uv.push(());
+    }
+
+    // 5. Vec(Resource) exact drop counts on growth, pop, clear, and drop
+    {
+        var rv: ResVec = ResVec::new();
+        var k: i32 = 1;
+        while k <= 20 {
+            rv.push(Resource { id: k });
+            k = k + 1;
+        }
+        // Zero drops during pushes & reallocations
+        let c0: i32 = unsafe { DROP_COUNT };
+        if c0 != 0 { return 40; }
+
+        // Pop 20: returned value dropped at inner scope exit (1 drop, sum 20)
+        {
+            match rv.pop() {
+                Some(r) => {
+                    if r.id != 20 { return 41; }
+                    let c_mid: i32 = unsafe { DROP_COUNT };
+                    if c_mid != 0 { return 42; }
+                }
+                None => { return 43; }
+            }
+        }
+        let c1: i32 = unsafe { DROP_COUNT };
+        let s1: i32 = unsafe { DROP_SUM };
+        if c1 != 1 || s1 != 20 { return 44; }
+
+        // Clear drops the remaining 19 items (ids 1..=19, sum = 190 -> total 20 drops, sum 210)
+        let cap_kept: usize = rv.capacity();
+        rv.clear();
+        let c2: i32 = unsafe { DROP_COUNT };
+        let s2: i32 = unsafe { DROP_SUM };
+        if c2 != 20 || s2 != 210 || rv.len() != 0 || rv.capacity() != cap_kept {
+            return 45;
+        }
+
+        // Reuse after clear: push 100 and 200, then let Vec drop
+        rv.push(Resource { id: 100 });
+        rv.push(Resource { id: 200 });
+        let c3: i32 = unsafe { DROP_COUNT };
+        if c3 != 20 { return 46; }
+    }
+    let c4: i32 = unsafe { DROP_COUNT };
+    let s4: i32 = unsafe { DROP_SUM };
+    if c4 != 22 || s4 != 510 { return 47; }
+
+    // 6. Droppable ZST Vec(ZstResource) drops exact count without heap allocation
+    {
+        var zv: ZstResVec = ZstResVec::new();
+        zv.push(ZstResource {});
+        zv.push(ZstResource {});
+        zv.push(ZstResource {});
+    }
+    let c5: i32 = unsafe { DROP_COUNT };
+    if c5 != 25 { return 48; }
+
+    unsafe { puts("vec ok"); }
+    return 0;
+}
