@@ -1,10 +1,8 @@
-// Tests core::option and core::result free-function helpers (including droppable payloads).
+// Tests inherent generic `impl(comptime ...)` methods on built-in `Option<T>` and `Result<T, E>`
+// provided by `core::option` and `core::result`, including droppable payloads.
 // mode: run
 // expect-exit: 0
 // expect-stdout: option_result ok
-
-use core::option::{is_some, is_none};
-use core::result::{is_ok, is_err};
 
 extern "C" fn puts(s: *const u8) -> i32;
 
@@ -20,28 +18,90 @@ impl Token {
     }
 }
 
+fn double_i32(x: i32) -> i32 {
+    return x * 2;
+}
+
+fn inc_u8(e: u8) -> u8 {
+    return e + 1;
+}
+
 fn main() -> i32 {
-    let s: Option<i32> = Some(10);
+    // 1. Option<T> inherent methods
+    var s: Option<i32> = Some(10);
     let n: Option<i32> = None;
-    if !is_some(i32, &s) || is_none(i32, &s) { return 1; }
-    if is_some(i32, &n) || !is_none(i32, &n) { return 2; }
-    if core::option::unwrap_or(i32, s, 99) != 10 { return 3; }
-    if core::option::unwrap_or(i32, n, 99) != 99 { return 4; }
+    if !s.is_some() || s.is_none() { return 1; }
+    if n.is_some() || !n.is_none() { return 2; }
 
-    let ok: Result<i32, u8> = Ok(25);
+    if let Some(r) = s.as_mut() {
+        *r = 15;
+    } else {
+        return 3;
+    }
+    if let Some(r) = s.as_ref() {
+        if *r != 15 { return 4; }
+    } else {
+        return 5;
+    }
+    if n.as_ref().is_some() { return 6; }
+
+    if s.unwrap_or(99) != 15 { return 7; }
+    if n.unwrap_or(99) != 99 { return 8; }
+
+    let mapped_s: Option<i32> = s.map(i32, double_i32);
+    let mapped_n: Option<i32> = n.map(i32, double_i32);
+    if mapped_s.unwrap_or(0) != 30 { return 9; }
+    if !mapped_n.is_none() { return 10; }
+
+    let r_from_s: Result<i32, u8> = s.ok_or(u8, 7);
+    let r_from_n: Result<i32, u8> = n.ok_or(u8, 7);
+    if !r_from_s.is_ok() || r_from_s.unwrap_or(0) != 15 { return 11; }
+    if !r_from_n.is_err() || r_from_n.err().unwrap_or(0) != 7 { return 12; }
+
+    // 2. Result<T, E> inherent methods
+    var ok: Result<i32, u8> = Ok(25);
     let err: Result<i32, u8> = Err(7);
-    if !is_ok(i32, u8, &ok) || is_err(i32, u8, &ok) { return 5; }
-    if is_ok(i32, u8, &err) || !is_err(i32, u8, &err) { return 6; }
-    if core::result::unwrap_or(i32, u8, ok, 88) != 25 { return 7; }
-    if core::result::unwrap_or(i32, u8, err, 88) != 88 { return 8; }
+    if !ok.is_ok() || ok.is_err() { return 20; }
+    if err.is_ok() || !err.is_err() { return 21; }
 
-    // Droppable payload check: default is dropped when Some is unwrapped, returned value dropped at scope end
+    if let Ok(r) = ok.as_mut() {
+        *r = 30;
+    } else {
+        return 22;
+    }
+    if let Ok(r) = ok.as_ref() {
+        if *r != 30 { return 23; }
+    } else {
+        return 24;
+    }
+    if !err.as_ref().is_err() { return 25; }
+
+    if ok.unwrap_or(88) != 30 { return 26; }
+    if err.unwrap_or(88) != 88 { return 27; }
+    if ok.ok().unwrap_or(0) != 30 { return 28; }
+    if err.ok().is_some() { return 29; }
+    if ok.err().is_some() { return 30; }
+    if err.err().unwrap_or(0) != 7 { return 31; }
+
+    let ok_mapped: Result<i32, u8> = ok.map(i32, double_i32);
+    let err_mapped: Result<i32, u8> = err.map_err(u8, inc_u8);
+    if ok_mapped.unwrap_or(0) != 60 { return 32; }
+    if err_mapped.err().unwrap_or(0) != 8 { return 33; }
+
+    // 3. Droppable payload ownership & exact drop count checks
     {
         let opt_tok: Option<Token> = Some(Token { id: 1 });
-        let chosen: Token = core::option::unwrap_or(Token, opt_tok, Token { id: 2 });
-        if chosen.id != 1 { return 9; }
+        let chosen: Token = opt_tok.unwrap_or(Token { id: 2 });
+        if chosen.id != 1 { return 40; }
     }
-    if unsafe { DROPS } != 2 { return 10; }
+    if unsafe { DROPS } != 2 { return 41; }
+
+    {
+        let res_tok: Result<Token, i32> = Err(9);
+        let fallback: Token = res_tok.unwrap_or(Token { id: 3 });
+        if fallback.id != 3 { return 42; }
+    }
+    if unsafe { DROPS } != 3 { return 43; }
 
     unsafe { puts("option_result ok"); }
     return 0;

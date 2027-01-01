@@ -1,14 +1,33 @@
-// Tests core::cmp::{bytes_eq, str_eq} on empty, equal, and unequal inputs.
+// Tests core::cmp::{Eq, bytes_eq, str_eq} on primitives, (), &str, &[T], [T; N],
+// Option<T> (including nested Option<Option<T>>), Result<T, E>, custom structs,
+// and bounded `comptime T: Eq` generics.
 // mode: run
 // expect-exit: 0
 // expect-stdout: cmp ok
 
-use core::cmp::{bytes_eq, str_eq};
+use core::cmp::{Eq, bytes_eq, str_eq};
 
 extern "C" fn puts(s: *const u8) -> i32;
 
+type I32Slice = &[i32];
+
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+impl Eq for Point {
+    fn eq(self: &Self, other: &Self) -> bool {
+        return self.x == other.x && self.y == other.y;
+    }
+}
+
+fn generic_eq(comptime T: Eq, a: &T, b: &T) -> bool {
+    return a.eq(b);
+}
+
 fn main() -> i32 {
-    // Empty and equal strings
+    // 1. Free-function helpers bytes_eq and str_eq
     if !str_eq("", "") { return 1; }
     if !str_eq("ward", "ward") { return 2; }
     if str_eq("", "a") { return 3; }
@@ -16,7 +35,6 @@ fn main() -> i32 {
     if str_eq("ward", "war") { return 5; }
     if str_eq("ward", "ware") { return 6; }
 
-    // Byte slices
     let a: [u8; 4] = [1, 2, 3, 4];
     let b: [u8; 4] = [1, 2, 3, 4];
     let c: [u8; 4] = [1, 2, 3, 5];
@@ -26,6 +44,117 @@ fn main() -> i32 {
     if bytes_eq(&a, &d) { return 9; }
     if !bytes_eq(&a[0..0], &c[0..0]) { return 10; }
     if !bytes_eq(&a[0..3], &d) { return 11; }
+
+    // 2. Comptime trait reflection checks (primitives, slices, arrays, Option, Result)
+    comptime assert(().implements(Eq), "() must implement Eq");
+    comptime assert(bool.implements(Eq), "bool must implement Eq");
+    comptime assert(u8.implements(Eq), "u8 must implement Eq");
+    comptime assert(u32.implements(Eq), "u32 must implement Eq");
+    comptime assert(u64.implements(Eq), "u64 must implement Eq");
+    comptime assert(i32.implements(Eq), "i32 must implement Eq");
+    comptime assert(i64.implements(Eq), "i64 must implement Eq");
+    comptime assert(usize.implements(Eq), "usize must implement Eq");
+    comptime assert(isize.implements(Eq), "isize must implement Eq");
+    comptime assert((&str).implements(Eq), "&str must implement Eq");
+    comptime assert(I32Slice.implements(Eq), "&[i32] must implement Eq");
+    comptime assert(([i32; 3]).implements(Eq), "[i32; 3] must implement Eq");
+    comptime assert(Option<i32>.implements(Eq), "Option<i32> must implement Eq");
+    comptime assert(Option<Option<i32>>.implements(Eq), "Option<Option<i32>> must implement Eq");
+    comptime assert(Result<i32, u8>.implements(Eq), "Result<i32, u8> must implement Eq");
+    comptime assert(Point.implements(Eq), "Point must implement Eq");
+
+    // 3. Direct `.eq(&other)` on primitives, (), &str, and struct
+    let u1: () = ();
+    let u2: () = ();
+    if !u1.eq(&u2) || !generic_eq((), &u1, &u2) { return 20; }
+
+    let bt: bool = true;
+    let bf: bool = false;
+    if !bt.eq(&bt) || bt.eq(&bf) { return 21; }
+
+    let u8_a: u8 = 7;
+    let u8_b: u8 = 7;
+    let u8_c: u8 = 8;
+    if !u8_a.eq(&u8_b) || u8_a.eq(&u8_c) { return 22; }
+
+    let u32_a: u32 = 100;
+    let u32_b: u32 = 100;
+    let u32_c: u32 = 101;
+    if !u32_a.eq(&u32_b) || u32_a.eq(&u32_c) { return 23; }
+
+    let u64_a: u64 = 0xcbf29ce484222325;
+    let u64_b: u64 = 0xcbf29ce484222325;
+    let u64_c: u64 = 0;
+    if !u64_a.eq(&u64_b) || u64_a.eq(&u64_c) { return 24; }
+
+    let i32_a: i32 = -42;
+    let i32_b: i32 = -42;
+    let i32_c: i32 = 42;
+    if !i32_a.eq(&i32_b) || i32_a.eq(&i32_c) || !generic_eq(i32, &i32_a, &i32_b) { return 25; }
+
+    let i64_a: i64 = -10000000000;
+    let i64_b: i64 = -10000000000;
+    let i64_c: i64 = 1;
+    if !i64_a.eq(&i64_b) || i64_a.eq(&i64_c) { return 26; }
+
+    let us_a: usize = 512;
+    let us_b: usize = 512;
+    let us_c: usize = 1024;
+    if !us_a.eq(&us_b) || us_a.eq(&us_c) { return 27; }
+
+    let is_a: isize = -99;
+    let is_b: isize = -99;
+    let is_c: isize = 99;
+    if !is_a.eq(&is_b) || is_a.eq(&is_c) { return 28; }
+
+    let s_empty1: &str = "";
+    let s_empty2: &str = "";
+    let s1: &str = "ward-std";
+    let s2: &str = "ward-std";
+    let s3: &str = "ward-core";
+    if !s_empty1.eq(&s_empty2) { return 29; }
+    if !s1.eq(&s2) || s1.eq(&s3) { return 30; }
+    if !generic_eq(&str, &s1, &s2) || generic_eq(&str, &s1, &s3) { return 31; }
+
+    let p1: Point = Point { x: 3, y: 4 };
+    let p2: Point = Point { x: 3, y: 4 };
+    let p3: Point = Point { x: 3, y: 5 };
+    if !p1.eq(&p2) || p1.eq(&p3) || !generic_eq(Point, &p1, &p2) { return 32; }
+
+    // 4. Generic Eq for &[T], [T; N], Option<T>, nested Option<Option<T>>, Result<T, E>
+    let arr1: [i32; 3] = [10, 20, 30];
+    let arr2: [i32; 3] = [10, 20, 30];
+    let arr3: [i32; 3] = [10, 20, 31];
+    if !arr1.eq(&arr2) || arr1.eq(&arr3) { return 40; }
+
+    let sl1: &[i32] = &arr1;
+    let sl2: &[i32] = &arr2;
+    let sl3: &[i32] = &arr3;
+    let sl_short: &[i32] = &arr1[0..2];
+    if !sl1.eq(&sl2) || sl1.eq(&sl3) || sl1.eq(&sl_short) { return 41; }
+    if !generic_eq(I32Slice, &sl1, &sl2) { return 42; }
+
+    let opt1: Option<i32> = Some(7);
+    let opt2: Option<i32> = Some(7);
+    let opt3: Option<i32> = Some(8);
+    let opt_n1: Option<i32> = None;
+    let opt_n2: Option<i32> = None;
+    if !opt1.eq(&opt2) || opt1.eq(&opt3) || opt1.eq(&opt_n1) || !opt_n1.eq(&opt_n2) { return 43; }
+
+    let nested1: Option<Option<i32>> = Some(Some(5));
+    let nested2: Option<Option<i32>> = Some(Some(5));
+    let nested3: Option<Option<i32>> = Some(None);
+    if !nested1.eq(&nested2) || nested1.eq(&nested3) { return 44; }
+
+    let res_ok1: Result<i32, u8> = Ok(12);
+    let res_ok2: Result<i32, u8> = Ok(12);
+    let res_ok3: Result<i32, u8> = Ok(13);
+    let res_err1: Result<i32, u8> = Err(4);
+    let res_err2: Result<i32, u8> = Err(4);
+    let res_err3: Result<i32, u8> = Err(5);
+    if !res_ok1.eq(&res_ok2) || res_ok1.eq(&res_ok3) || res_ok1.eq(&res_err1) { return 45; }
+    if !res_err1.eq(&res_err2) || res_err1.eq(&res_err3) { return 46; }
+    if !generic_eq(Result<i32, u8>, &res_ok1, &res_ok2) { return 47; }
 
     unsafe { puts("cmp ok"); }
     return 0;

@@ -1,7 +1,0 @@
-[scroll]
-name = "cmp_eq_trait_xfail"
-version = "0.1.0"
-entry = "src/main.wd"
-
-[dependencies]
-core = { path = "../../../core" }

@@ -69,9 +69,11 @@ fn main() -> i32 {
     let unit_src: *const () = (1 as usize) as *const ();
     let unit_dst: *mut () = (1 as usize) as *mut ();
     unsafe {
-        let u: () = read(Unit, unit_src);
-        write(Unit, unit_dst, u);
-        copy_nonoverlapping(Unit, unit_src, unit_dst, 4);
+        let u: () = read((), unit_src);
+        write((), unit_dst, u);
+        copy_nonoverlapping((), unit_src, unit_dst, 4);
+        let u_alias: () = read(Unit, unit_src);
+        write(Unit, unit_dst, u_alias);
     }
 
     unsafe { puts("ptr ok"); }

@@ -1,5 +1,7 @@
 // Tests core::hash::{Hash, fnv1a_bytes, hash_str, hash_dyn} including exact FNV-1a
-// reference vectors, unsigned wrapping under UBSan, custom struct Hash, and all 8 primitive impls.
+// reference vectors, unsigned wrapping under UBSan, direct `.hash()` on all 8 primitives,
+// `()`, `&str`, `&[T]`, `[T; N]`, `Option<T>`, `Result<T, E>`, custom structs, `&dyn Hash`,
+// and `comptime T: Hash` generics.
 // mode: run
 // expect-exit: 0
 // expect-stdout: hash ok
@@ -8,17 +10,19 @@ use core::hash::{Hash, fnv1a_bytes, hash_str, hash_dyn, FNV_OFFSET_BASIS};
 
 extern "C" fn puts(s: *const u8) -> i32;
 
+type I32Slice = &[i32];
+
 struct UserId {
     raw: u64,
 }
 
 impl Hash for UserId {
     fn hash(self: &Self) -> u64 {
-        return hash_dyn(&self.raw);
+        return self.raw.hash();
     }
 }
 
-fn hash_generic_struct(comptime T: Hash, v: &T) -> u64 {
+fn hash_generic(comptime T: Hash, v: &T) -> u64 {
     return v.hash();
 }
 
@@ -40,7 +44,8 @@ fn main() -> i32 {
     let raw_bytes: [u8; 6] = [b'f', b'o', b'o', b'b', b'a', b'r'];
     if fnv1a_bytes(&raw_bytes) != 0x85944171f73967e8 { return 10; }
 
-    // 2. Comptime trait implementation checks on all 8 primitives
+    // 2. Comptime trait implementation checks on (), primitives, &str, &[T], [T; N], Option, Result
+    comptime assert(().implements(Hash), "() must implement Hash");
     comptime assert(bool.implements(Hash), "bool must implement Hash");
     comptime assert(u8.implements(Hash), "u8 must implement Hash");
     comptime assert(u32.implements(Hash), "u32 must implement Hash");
@@ -49,47 +54,87 @@ fn main() -> i32 {
     comptime assert(i64.implements(Hash), "i64 must implement Hash");
     comptime assert(usize.implements(Hash), "usize must implement Hash");
     comptime assert(isize.implements(Hash), "isize must implement Hash");
+    comptime assert((&str).implements(Hash), "&str must implement Hash");
+    comptime assert(I32Slice.implements(Hash), "&[i32] must implement Hash");
+    comptime assert(([i32; 3]).implements(Hash), "[i32; 3] must implement Hash");
+    comptime assert(Option<i32>.implements(Hash), "Option<i32> must implement Hash");
+    comptime assert(Result<i32, u8>.implements(Hash), "Result<i32, u8> must implement Hash");
 
-    // 3. Primitive Hash impls via &dyn Hash (and distinctness + wrapping)
+    // 3. Direct `.hash()`, `comptime T: Hash`, and `&dyn Hash` on (), primitives, and &str
+    let unit_v: () = ();
+    if unit_v.hash() != FNV_OFFSET_BASIS || hash_generic((), &unit_v) != FNV_OFFSET_BASIS { return 19; }
+
     let b_t: bool = true;
     let b_f: bool = false;
-    if hash_dyn(&b_t) == hash_dyn(&b_f) { return 20; }
+    if b_t.hash() == b_f.hash() || b_t.hash() != hash_dyn(&b_t) { return 20; }
 
     let u8_a: u8 = 0;
     let u8_b: u8 = 97; // 'a' -> matches FNV-1a("a")
-    if hash_dyn(&u8_a) == hash_dyn(&u8_b) { return 21; }
-    if hash_dyn(&u8_b) != 0xaf63dc4c8601ec8c { return 22; }
+    if u8_a.hash() == u8_b.hash() { return 21; }
+    if u8_b.hash() != 0xaf63dc4c8601ec8c || hash_generic(u8, &u8_b) != 0xaf63dc4c8601ec8c { return 22; }
 
     let u32_a: u32 = 1;
     let u32_b: u32 = 2;
-    if hash_dyn(&u32_a) == hash_dyn(&u32_b) { return 23; }
+    if u32_a.hash() == u32_b.hash() || u32_a.hash() != hash_dyn(&u32_a) { return 23; }
 
     let u64_a: u64 = 0xffffffffffffffff;
     let u64_b: u64 = 0x0123456789abcdef;
-    if hash_dyn(&u64_a) == hash_dyn(&u64_b) { return 24; }
+    if u64_a.hash() == u64_b.hash() || u64_a.hash() != hash_generic(u64, &u64_a) { return 24; }
 
     let i32_a: i32 = -1;
     let i32_b: i32 = 1;
-    if hash_dyn(&i32_a) == hash_dyn(&i32_b) { return 25; }
+    if i32_a.hash() == i32_b.hash() || i32_a.hash() != hash_generic(i32, &i32_a) { return 25; }
 
     let i64_a: i64 = -42;
     let i64_b: i64 = 42;
-    if hash_dyn(&i64_a) == hash_dyn(&i64_b) { return 26; }
+    if i64_a.hash() == i64_b.hash() || i64_a.hash() != hash_dyn(&i64_a) { return 26; }
 
     let us_a: usize = 0;
     let us_b: usize = 1024;
-    if hash_dyn(&us_a) == hash_dyn(&us_b) { return 27; }
+    if us_a.hash() == us_b.hash() || us_b.hash() != hash_generic(usize, &us_b) { return 27; }
 
     let is_a: isize = -100;
     let is_b: isize = 100;
-    if hash_dyn(&is_a) == hash_dyn(&is_b) { return 28; }
+    if is_a.hash() == is_b.hash() || is_a.hash() != hash_dyn(&is_a) { return 28; }
+
+    let s_empty: &str = "";
+    let s_a: &str = "a";
+    let s_foobar: &str = "foobar";
+    if s_empty.hash() != 0xcbf29ce484222325 { return 29; }
+    if s_a.hash() != 0xaf63dc4c8601ec8c { return 30; }
+    if s_foobar.hash() != 0x85944171f73967e8 { return 31; }
+    if hash_generic(&str, &s_foobar) != 0x85944171f73967e8 { return 32; }
+    if hash_dyn(&s_foobar) != 0x85944171f73967e8 { return 33; }
 
     // 4. Custom struct implementing Hash (direct method + bounded comptime generic)
     let id1: UserId = UserId { raw: 0x0123456789abcdef };
     let id2: UserId = UserId { raw: 0xffffffffffffffff };
-    if id1.hash() != hash_dyn(&u64_b) { return 30; }
-    if hash_generic_struct(UserId, &id1) != id1.hash() { return 31; }
-    if id1.hash() == id2.hash() { return 32; }
+    if id1.hash() != u64_b.hash() { return 34; }
+    if hash_generic(UserId, &id1) != id1.hash() { return 35; }
+    if id1.hash() == id2.hash() { return 36; }
+
+    // 5. Generic Hash for &[T], [T; N], Option<T>, Result<T, E>
+    let arr1: [i32; 3] = [1, 2, 3];
+    let arr2: [i32; 3] = [1, 2, 4];
+    let sl1: &[i32] = &arr1;
+    let sl2: &[i32] = &arr2;
+    if sl1.hash() != arr1.hash() { return 40; }
+    if sl1.hash() == sl2.hash() { return 41; }
+    if raw_bytes.hash() != 0x85944171f73967e8 { return 42; }
+
+    let opt_some: Option<i32> = Some(0);
+    let opt_none: Option<i32> = None;
+    let opt_other: Option<i32> = Some(1);
+    if opt_some.hash() == opt_none.hash() { return 43; }
+    if opt_some.hash() == opt_other.hash() { return 44; }
+    if hash_generic(Option<i32>, &opt_some) != opt_some.hash() { return 45; }
+
+    let res_ok: Result<i32, i32> = Ok(5);
+    let res_err: Result<i32, i32> = Err(5);
+    let res_ok2: Result<i32, i32> = Ok(6);
+    if res_ok.hash() == res_err.hash() { return 46; }
+    if res_ok.hash() == res_ok2.hash() { return 47; }
+    if hash_dyn(&res_ok) != res_ok.hash() { return 48; }
 
     unsafe { puts("hash ok"); }
     return 0;

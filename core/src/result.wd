@@ -1,19 +1,63 @@
-// Free-function helpers for built-in `Result<T, E>` (`impl Result<T, E>` is not supported in ward 0.2.0).
+// Parameterized inherent methods for built-in `Result<T, E>` (zero dependencies).
 
-pub fn is_ok(comptime T: type, comptime E: type, res: &Result<T, E>) -> bool {
-    return match res {
-        Ok(_) => true,
-        Err(_) => false,
-    };
-}
+impl(comptime T: type, comptime E: type) Result<T, E> {
+    pub fn is_ok(self: &Self) -> bool {
+        return match self {
+            Ok(_) => true,
+            Err(_) => false,
+        };
+    }
 
-pub fn is_err(comptime T: type, comptime E: type, res: &Result<T, E>) -> bool {
-    return !is_ok(T, E, res);
-}
+    pub fn is_err(self: &Self) -> bool {
+        return !self.is_ok();
+    }
 
-pub fn unwrap_or(comptime T: type, comptime E: type, res: Result<T, E>, default_val: T) -> T {
-    return match res {
-        Ok(v) => v,
-        Err(_) => default_val,
-    };
+    pub fn as_ref(self: &Self) -> Result<&T, &E> {
+        return match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(e),
+        };
+    }
+
+    pub fn as_mut(self: &mut Self) -> Result<&mut T, &mut E> {
+        return match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(e),
+        };
+    }
+
+    pub fn unwrap_or(self: Self, default_val: T) -> T {
+        return match self {
+            Ok(v) => v,
+            Err(_) => default_val,
+        };
+    }
+
+    pub fn ok(self: Self) -> Option<T> {
+        return match self {
+            Ok(v) => Some(v),
+            Err(_) => None,
+        };
+    }
+
+    pub fn err(self: Self) -> Option<E> {
+        return match self {
+            Ok(_) => None,
+            Err(e) => Some(e),
+        };
+    }
+
+    pub fn map(self: Self, comptime U: type, f: fn(T) -> U) -> Result<U, E> {
+        return match self {
+            Ok(v) => Ok(f(v)),
+            Err(e) => Err(e),
+        };
+    }
+
+    pub fn map_err(self: Self, comptime F: type, f: fn(E) -> F) -> Result<T, F> {
+        return match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(f(e)),
+        };
+    }
 }

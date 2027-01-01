@@ -98,14 +98,11 @@ Standalone `.wd` tests and scroll-directory tests (either leading `//` comments 
 
 ---
 
-## Tracked Upstream Compiler Gaps (`ward 0.2.0`)
+## Known Compiler Notes (`ward 0.2.0`)
 
-Known limitations in the current `ward` binary are isolated as `XFAIL` reproducers under `tests/repro/` rather than worked around with distorted APIs:
-
-- [`tests/repro/trait_self_non_receiver.wd`](tests/repro/trait_self_non_receiver.wd) — Non-receiver `Self` in trait method signatures (`fn eq(self: &Self, other: &Self) -> bool;`) fails with `E0302`.
-- [`tests/repro/primitive_trait_method_call.wd`](tests/repro/primitive_trait_method_call.wd) — Direct trait method calls on primitive receivers (`x.hash()`) fail with `E0308` (works via `&dyn Hash` and `T.implements(Hash)`).
-- [`tests/repro/impl_trait_for_ref_str.wd`](tests/repro/impl_trait_for_ref_str.wd) — `impl Trait for &str` fails to parse (`E0201`).
-- [`tests/repro/comptime_unit_type_arg.wd`](tests/repro/comptime_unit_type_arg.wd) — Passing literal `()` as a `comptime T: type` argument fails with `E0504` (`type Unit = ();` works).
+- Parameterized `impl(comptime ...)` templates (`impl(comptime T: type) Option<T>`, `impl(comptime T: type, comptime E: type) Result<T, E>`, `impl(comptime T: Eq) Eq for &[T]` / `[T; N]` / `Option<T>` / `Result<T, E>`), non-receiver `Self` in trait signatures, direct trait method calls on primitives and general types, and literal `()` as a `comptime T: type` / `comptime T: Trait` argument are all supported and verified in `tests/core/`.
+- Note that in expression position (e.g., `comptime` type arguments), `&[T]` parses as taking a reference to an array literal; bind a type alias (e.g., `type I32Slice = &[i32];`) when passing a slice type in expression position.
+- Any future upstream compiler gaps should be isolated as `XFAIL` reproducers under `tests/repro/` rather than worked around with distorted APIs.
 
 ---
 

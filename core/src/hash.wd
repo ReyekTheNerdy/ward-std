@@ -1,10 +1,4 @@
 // Hashing trait and 64-bit FNV-1a implementation for `core::hash` (zero dependencies).
-//
-// Note: `impl Hash for &str` is blocked by ward 0.2.0 parser E0201
-// (see `tests/repro/impl_trait_for_ref_str.wd`); use `hash_str` or `fnv1a_bytes` directly.
-// Primitive `impl Hash` blocks compile and work via `&dyn Hash` (`hash_dyn(&x)`),
-// while direct `x.hash()` on primitive receivers is tracked in
-// `tests/repro/primitive_trait_method_call.wd`.
 
 pub const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 pub const FNV_PRIME: u64 = 0x00000100000001b3;
@@ -17,6 +11,19 @@ fn fnv1a_step(h: u64, byte: u8) -> u64 {
     return (h ^ (byte as u64)) * FNV_PRIME;
 }
 
+fn fnv1a_mix_u64(h_in: u64, v: u64) -> u64 {
+    var h: u64 = h_in;
+    h = fnv1a_step(h, (v & 0xff) as u8);
+    h = fnv1a_step(h, ((v >> 8) & 0xff) as u8);
+    h = fnv1a_step(h, ((v >> 16) & 0xff) as u8);
+    h = fnv1a_step(h, ((v >> 24) & 0xff) as u8);
+    h = fnv1a_step(h, ((v >> 32) & 0xff) as u8);
+    h = fnv1a_step(h, ((v >> 40) & 0xff) as u8);
+    h = fnv1a_step(h, ((v >> 48) & 0xff) as u8);
+    h = fnv1a_step(h, ((v >> 56) & 0xff) as u8);
+    return h;
+}
+
 fn fnv1a_u32(v: u32) -> u64 {
     var h: u64 = FNV_OFFSET_BASIS;
     h = fnv1a_step(h, (v & 0xff) as u8);
@@ -27,16 +34,7 @@ fn fnv1a_u32(v: u32) -> u64 {
 }
 
 fn fnv1a_u64(v: u64) -> u64 {
-    var h: u64 = FNV_OFFSET_BASIS;
-    h = fnv1a_step(h, (v & 0xff) as u8);
-    h = fnv1a_step(h, ((v >> 8) & 0xff) as u8);
-    h = fnv1a_step(h, ((v >> 16) & 0xff) as u8);
-    h = fnv1a_step(h, ((v >> 24) & 0xff) as u8);
-    h = fnv1a_step(h, ((v >> 32) & 0xff) as u8);
-    h = fnv1a_step(h, ((v >> 40) & 0xff) as u8);
-    h = fnv1a_step(h, ((v >> 48) & 0xff) as u8);
-    h = fnv1a_step(h, ((v >> 56) & 0xff) as u8);
-    return h;
+    return fnv1a_mix_u64(FNV_OFFSET_BASIS, v);
 }
 
 // Computes the 64-bit FNV-1a hash of a byte slice (unsigned wrapping multiplication).
@@ -55,9 +53,15 @@ pub fn hash_str(s: &str) -> u64 {
     return fnv1a_bytes(s);
 }
 
-// Dispatches `Hash::hash` dynamically through `&dyn Hash` (works for structs and primitives).
+// Dispatches `Hash::hash` dynamically through `&dyn Hash`.
 pub fn hash_dyn(v: &dyn Hash) -> u64 {
     return v.hash();
+}
+
+impl Hash for () {
+    fn hash(self: &Self) -> u64 {
+        return FNV_OFFSET_BASIS;
+    }
 }
 
 impl Hash for bool {
@@ -108,5 +112,49 @@ impl Hash for usize {
 impl Hash for isize {
     fn hash(self: &Self) -> u64 {
         return fnv1a_u64(*self as u64);
+    }
+}
+
+// Covers `&str` (since `&str` is `&[u8]`, delegating directly to `fnv1a_bytes`)
+// as well as any `&[T]` where `T: Hash`.
+impl(comptime T: Hash) Hash for &[T] {
+    fn hash(self: &Self) -> u64 {
+        comptime if T == u8 {
+            return fnv1a_bytes(*self);
+        } else {
+            let s: &[T] = *self;
+            var h: u64 = FNV_OFFSET_BASIS;
+            var i: usize = 0;
+            while i < s.len() {
+                h = fnv1a_mix_u64(h, s[i].hash());
+                i = i + 1;
+            }
+            return h;
+        }
+    }
+}
+
+impl(comptime T: Hash, comptime N: usize) Hash for [T; N] {
+    fn hash(self: &Self) -> u64 {
+        let s: &[T] = self;
+        return s.hash();
+    }
+}
+
+impl(comptime T: Hash) Hash for Option<T> {
+    fn hash(self: &Self) -> u64 {
+        return match self {
+            None => fnv1a_step(FNV_OFFSET_BASIS, 0),
+            Some(v) => fnv1a_mix_u64(fnv1a_step(FNV_OFFSET_BASIS, 1), v.hash()),
+        };
+    }
+}
+
+impl(comptime T: Hash, comptime E: Hash) Hash for Result<T, E> {
+    fn hash(self: &Self) -> u64 {
+        return match self {
+            Ok(v) => fnv1a_mix_u64(fnv1a_step(FNV_OFFSET_BASIS, 0), v.hash()),
+            Err(e) => fnv1a_mix_u64(fnv1a_step(FNV_OFFSET_BASIS, 1), e.hash()),
+        };
     }
 }

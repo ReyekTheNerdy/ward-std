@@ -1,19 +1,49 @@
-// Free-function helpers for built-in `Option<T>` (`impl Option<T>` is not supported in ward 0.2.0).
+// Parameterized inherent methods for built-in `Option<T>` (zero dependencies).
 
-pub fn is_some(comptime T: type, opt: &Option<T>) -> bool {
-    return match opt {
-        Some(_) => true,
-        None => false,
-    };
-}
+impl(comptime T: type) Option<T> {
+    pub fn is_some(self: &Self) -> bool {
+        return match self {
+            Some(_) => true,
+            None => false,
+        };
+    }
 
-pub fn is_none(comptime T: type, opt: &Option<T>) -> bool {
-    return !is_some(T, opt);
-}
+    pub fn is_none(self: &Self) -> bool {
+        return !self.is_some();
+    }
 
-pub fn unwrap_or(comptime T: type, opt: Option<T>, default_val: T) -> T {
-    return match opt {
-        Some(v) => v,
-        None => default_val,
-    };
+    pub fn as_ref(self: &Self) -> Option<&T> {
+        return match self {
+            Some(v) => Some(v),
+            None => None,
+        };
+    }
+
+    pub fn as_mut(self: &mut Self) -> Option<&mut T> {
+        return match self {
+            Some(v) => Some(v),
+            None => None,
+        };
+    }
+
+    pub fn unwrap_or(self: Self, default_val: T) -> T {
+        return match self {
+            Some(v) => v,
+            None => default_val,
+        };
+    }
+
+    pub fn map(self: Self, comptime U: type, f: fn(T) -> U) -> Option<U> {
+        return match self {
+            Some(v) => Some(f(v)),
+            None => None,
+        };
+    }
+
+    pub fn ok_or(self: Self, comptime E: type, err: E) -> Result<T, E> {
+        return match self {
+            Some(v) => Ok(v),
+            None => Err(err),
+        };
+    }
 }

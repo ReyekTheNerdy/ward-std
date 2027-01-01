@@ -39,6 +39,7 @@ fn main() -> i32 {
     if size_of(u32) != 4 || align_of(u32) != 4 { return 2; }
     if size_of(u64) != 8 || align_of(u64) != 8 { return 3; }
     if size_of(Empty) != 0 || align_of(Empty) != 1 { return 4; }
+    if size_of(()) != 0 || align_of(()) != 1 { return 5; }
     if size_of(Unit) != 0 || align_of(Unit) != 1 { return 5; }
     if size_of(Padded) != 16 || align_of(Padded) != 8 { return 6; }
 
@@ -87,6 +88,11 @@ fn main() -> i32 {
     var z2: Empty = Empty {};
     let _zold: Empty = replace(Empty, &mut z1, Empty {});
     swap(Empty, &mut z1, &mut z2);
+
+    var u1: () = ();
+    var u2: () = ();
+    let _uold: () = replace((), &mut u1, ());
+    swap((), &mut u1, &mut u2);
 
     // 5. replace exact drop count (zero mid-drops, zero double-drops, zero leaked drops)
     {

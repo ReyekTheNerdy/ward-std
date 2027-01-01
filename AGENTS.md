@@ -87,10 +87,8 @@ If a failure stems from a missing feature or bug in the active `ward` compiler r
 2. Add a minimal standalone reproducer under `tests/repro/` marked with `// xfail: <reason>` so it automatically alerts `XPASS` once fixed upstream.
 3. Mark any dependent stdlib test with `// xfail: <reason>` referencing the compiler limitation and report it clearly.
 
-### Currently Tracked `ward 0.2.0` Compiler Gaps
+### Currently Tracked `ward 0.2.0` Compiler Notes
 
-- **Non-receiver `Self` in `trait` signatures (`E0302`):** `fn eq(self: &Self, other: &Self) -> bool;` is rejected (`tests/repro/trait_self_non_receiver.wd`).
-- **Direct trait method calls on primitives (`E0308`):** `impl Trait for <primitive>` compiles and works via `&dyn Trait` and `T.implements(Trait)`, but `x.method()` fails (`tests/repro/primitive_trait_method_call.wd`).
-- **`impl Trait for &str` (`E0201`):** Parser rejects reference types as `impl` targets (`tests/repro/impl_trait_for_ref_str.wd`).
-- **Unit literal `()` as a `comptime T: type` argument (`E0504`):** `size_of(())` fails because `()` parses as a value in expression position (`tests/repro/comptime_unit_type_arg.wd`); `type Unit = ();` works.
-- **Inherent `impl` on `Option<T>` / `Result<T, E>` (`E0201`):** Not supported; use free functions in `core::option` and `core::result`.
+- **Resolved in `ward 0.2.0` (`74527f72`):** Parameterized `impl(comptime ...)` templates are supported for both inherent impls (`impl(comptime T: type) Option<T>`, `impl(comptime T: type, comptime E: type) Result<T, E>`) and conditional trait impls (`&[T]`, `[T; N]`, `Option<T>`, `Result<T, E>`, nested types). `core::option` and `core::result` now expose inherent methods directly on `Option<T>` and `Result<T, E>`.
+- **Resolved in `ward 0.2.0` (`622aff98`):** Non-receiver `Self` in trait signatures (`trait Eq`), direct trait method calls on primitives and `&str`, general `impl` target types (`&str`, `()`), and literal `()` as a `comptime T: type` / `comptime T: Trait` argument are all supported and covered in `tests/core/`.
+- **Slice types in expression position:** Writing `&[T]` inside an expression (such as a `comptime` type argument) parses as borrowing an array literal; declare a `type Alias = &[T];` when passing a slice type as a `comptime` argument.
