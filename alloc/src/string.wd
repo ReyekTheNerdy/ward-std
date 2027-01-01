@@ -4,25 +4,23 @@ use core::cmp::{Eq, bytes_eq};
 use core::hash::{Hash, fnv1a_bytes};
 use scroll::vec::Vec;
 
-type ByteVec = Vec(u8);
-
 static EMPTY_C_STR: [u8; 1] = [0];
 
 pub struct String {
-    buf: ByteVec,
+    buf: Vec(u8),
 }
 
 impl String {
     pub fn new() -> String {
-        return String { buf: ByteVec::new() };
+        return String { buf: Vec(u8)::new() };
     }
 
     pub fn with_capacity(cap: usize) -> String {
-        return String { buf: ByteVec::with_capacity(cap) };
+        return String { buf: Vec(u8)::with_capacity(cap) };
     }
 
     pub fn from_str(s: &str) -> String {
-        var out: String = String { buf: ByteVec::with_capacity(s.len()) };
+        var out: String = String { buf: Vec(u8)::with_capacity(s.len()) };
         out.push_str(s);
         return out;
     }

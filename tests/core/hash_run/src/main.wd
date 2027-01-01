@@ -66,7 +66,8 @@ fn main() -> i32 {
     comptime assert(usize.implements(Hash), "usize must implement Hash");
     comptime assert(isize.implements(Hash), "isize must implement Hash");
     comptime assert((&str).implements(Hash), "&str must implement Hash");
-    comptime assert(I32Slice.implements(Hash), "&[i32] must implement Hash");
+    comptime assert((&[i32]).implements(Hash), "&[i32] must implement Hash");
+    comptime assert(I32Slice.implements(Hash), "&[i32] alias must implement Hash");
     comptime assert(([i32; 3]).implements(Hash), "[i32; 3] must implement Hash");
     comptime assert(Option<i32>.implements(Hash), "Option<i32> must implement Hash");
     comptime assert(Result<i32, u8>.implements(Hash), "Result<i32, u8> must implement Hash");
@@ -158,7 +159,8 @@ fn main() -> i32 {
     if !hash_and_eq_match((), &unit_v, &unit_v2) { return 50; }
     if !hash_and_eq_match(i32, &i32_b, &i32_b) || hash_and_eq_match(i32, &i32_a, &i32_b) { return 51; }
     if !hash_and_eq_match(&str, &s_foobar, &s_foobar2) || hash_and_eq_match(&str, &s_a, &s_foobar) { return 52; }
-    if !hash_and_eq_match(I32Slice, &sl1, &sl1_copy) || hash_and_eq_match(I32Slice, &sl1, &sl2) { return 53; }
+    if !hash_and_eq_match(&[i32], &sl1, &sl1_copy) || hash_and_eq_match(&[i32], &sl1, &sl2) { return 53; }
+    if !hash_and_eq_match(I32Slice, &sl1, &sl1_copy) { return 53; }
     if !hash_and_eq_match([i32; 3], &arr1, &arr1_copy) || hash_and_eq_match([i32; 3], &arr1, &arr2) { return 54; }
     if !hash_and_eq_match(Option<i32>, &opt_some, &opt_some2) || hash_and_eq_match(Option<i32>, &opt_some, &opt_none) { return 55; }
     if !hash_and_eq_match(Result<i32, i32>, &res_ok, &res_ok_copy) || hash_and_eq_match(Result<i32, i32>, &res_ok, &res_err) { return 56; }

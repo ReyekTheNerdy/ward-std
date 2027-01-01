@@ -9,6 +9,7 @@
 use core::cmp::Eq;
 use core::hash::Hash;
 use alloc::string::String;
+use alloc::vec::Vec;
 use alloc::hashmap::HashMap;
 
 extern "C" fn puts(s: *const u8) -> i32;
@@ -374,6 +375,26 @@ fn main() -> i32 {
     }
     // Dropping `pre` drops the 1 reused Resource(500) -> 47 drops, sum = 2085
     if unsafe { DROP_COUNT } != 47 || unsafe { DROP_SUM } != 2085 { return 89; }
+
+    // 8. HashMap(Vec(u8), i32) powered by conditional Eq + Hash on Vec(T)
+    // and direct HashMap(...)::new() syntax without a type alias
+    {
+        var vm: HashMap(Vec(u8), i32) = HashMap(Vec(u8), i32)::new();
+        var k1: Vec(u8) = Vec(u8)::new();
+        k1.push(1);
+        k1.push(2);
+        let _ = vm.insert(k1, 42);
+
+        var probe: Vec(u8) = Vec(u8)::new();
+        probe.push(1);
+        probe.push(2);
+        match vm.get(&probe) {
+            Some(v) => { if *v != 42 { return 90; } }
+            None => { return 90; }
+        }
+        let _ = vm.remove(&probe);
+        if !vm.is_empty() { return 91; }
+    }
 
     unsafe { puts("hashmap ok"); }
     return 0;

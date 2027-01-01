@@ -56,7 +56,8 @@ fn main() -> i32 {
     comptime assert(usize.implements(Eq), "usize must implement Eq");
     comptime assert(isize.implements(Eq), "isize must implement Eq");
     comptime assert((&str).implements(Eq), "&str must implement Eq");
-    comptime assert(I32Slice.implements(Eq), "&[i32] must implement Eq");
+    comptime assert((&[i32]).implements(Eq), "&[i32] must implement Eq");
+    comptime assert(I32Slice.implements(Eq), "&[i32] alias must implement Eq");
     comptime assert(([i32; 3]).implements(Eq), "[i32; 3] must implement Eq");
     comptime assert(Option<i32>.implements(Eq), "Option<i32> must implement Eq");
     comptime assert(Option<Option<i32>>.implements(Eq), "Option<Option<i32>> must implement Eq");
@@ -132,6 +133,7 @@ fn main() -> i32 {
     let sl3: &[i32] = &arr3;
     let sl_short: &[i32] = &arr1[0..2];
     if !sl1.eq(&sl2) || sl1.eq(&sl3) || sl1.eq(&sl_short) { return 41; }
+    if !generic_eq(&[i32], &sl1, &sl2) { return 42; }
     if !generic_eq(I32Slice, &sl1, &sl2) { return 42; }
 
     let opt1: Option<i32> = Some(7);

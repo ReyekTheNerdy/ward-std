@@ -1,5 +1,7 @@
 // Growable heap-allocated contiguous array (`Vec(T)`) for `alloc::vec`.
 
+use core::cmp::Eq;
+use core::hash::Hash;
 use core::mem::size_of;
 use core::ptr::{read, write};
 use scroll::raw::{
@@ -264,4 +266,19 @@ pub fn Vec(comptime T: type) -> type {
             }
         }
     };
+}
+
+impl(comptime T: Eq) Eq for Vec(T) {
+    fn eq(self: &Self, other: &Self) -> bool {
+        let a: &[T] = self.as_slice();
+        let b: &[T] = other.as_slice();
+        return a.eq(&b);
+    }
+}
+
+impl(comptime T: Hash) Hash for Vec(T) {
+    fn hash(self: &Self) -> u64 {
+        let s: &[T] = self.as_slice();
+        return s.hash();
+    }
 }

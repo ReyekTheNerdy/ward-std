@@ -34,23 +34,11 @@ pub fn checked_mul_usize(a: usize, b: usize) -> Option<usize> {
     return Some(a * b);
 }
 
-// Valid, 8-byte-aligned static backing byte(s) for zero-sized type (ZST) references
-// so C11 codegen (where ZSTs occupy 1 byte) never dereferences an unmapped address.
-static mut ZST_SENTINEL: [u64; 2] = [0; 2];
-
-// Returns a non-null, properly aligned pointer for empty allocations and ZSTs.
-// For ZSTs (`T.size() == 0`), points to `ZST_SENTINEL` (valid without heap allocation).
-// For non-ZSTs, returns an aligned dangling pointer that must never be dereferenced.
+// Returns a non-null, properly aligned dangling pointer for empty allocations and ZSTs.
+// Must never be dereferenced for non-ZSTs; Ward's C11 backend elides ZST loads/stores.
 pub fn dangling_mut(comptime T: type) -> *mut T {
-    comptime if (T.size() as usize) == 0 {
-        // Invariant: `ZST_SENTINEL` is valid, 8-byte-aligned static storage;
-        // ZST reads/writes only touch dummy `_zst` padding bytes with no semantic payload.
-        let p: *mut T = unsafe { (&mut ZST_SENTINEL[0]) as *mut u64 as *mut T };
-        return p;
-    } else {
-        let align: usize = T.align() as usize;
-        return align as *mut T;
-    }
+    let align: usize = T.align() as usize;
+    return align as *mut T;
 }
 
 // Allocates `size` bytes via `libc::malloc`, aborting on OOM.

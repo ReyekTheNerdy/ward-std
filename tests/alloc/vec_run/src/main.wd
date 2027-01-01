@@ -5,6 +5,8 @@
 // expect-exit: 0
 // expect-stdout: vec ok
 
+use core::cmp::Eq;
+use core::hash::Hash;
 use alloc::vec::Vec;
 
 extern "C" fn puts(s: *const u8) -> i32;
@@ -33,6 +35,10 @@ impl ZstResource {
             DROP_COUNT = DROP_COUNT + 1;
         }
     }
+}
+
+struct NoEqNoHash {
+    x: i32,
 }
 
 type IntVec = Vec(i32);
@@ -236,6 +242,38 @@ fn main() -> i32 {
     }
     let c5: i32 = unsafe { DROP_COUNT };
     if c5 != 25 { return 48; }
+
+    // 7. ZST slice indexing beyond 16 elements (verifies C11 ZST deref elision without sentinel)
+    {
+        var big_uv: Vec(()) = Vec(())::new();
+        var j: usize = 0;
+        while j < 32 {
+            big_uv.push(());
+            j = j + 1;
+        }
+        let s: &[()] = big_uv.as_slice();
+        let _u25: () = s[25];
+    }
+
+    // 8. Conditional Eq and Hash on Vec(T) + direct Vec(T)::new() syntax
+    comptime assert(Vec(i32).implements(Eq), "Vec(i32) must implement Eq");
+    comptime assert(Vec(i32).implements(Hash), "Vec(i32) must implement Hash");
+    comptime assert(!Vec(NoEqNoHash).implements(Eq), "Vec(NoEqNoHash) must not implement Eq");
+    comptime assert(!Vec(NoEqNoHash).implements(Hash), "Vec(NoEqNoHash) must not implement Hash");
+    {
+        var a: Vec(i32) = Vec(i32)::new();
+        var b: Vec(i32) = Vec(i32)::new();
+        var c: Vec(i32) = Vec(i32)::new();
+        a.push(10);
+        a.push(20);
+        b.push(10);
+        b.push(20);
+        c.push(10);
+        c.push(21);
+        if !a.eq(&b) || a.eq(&c) { return 50; }
+        if a.hash() != b.hash() || a.hash() != a.as_slice().hash() { return 51; }
+        if a.hash() == c.hash() { return 52; }
+    }
 
     unsafe { puts("vec ok"); }
     return 0;
